@@ -70,6 +70,12 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_MEETING_BODY_BYTES = 24 * 1024 * 1024;
 const MAX_END_PAGES = 8;
 const MAX_END_TASKS = 10;
+// Before filing meeting tasks, the relay reads what is already in the to-do
+// list (open tasks, and tasks closed in the last few weeks) so nothing is filed
+// twice and nothing already done is filed again.
+const EXISTING_TASKS_TIMEOUT_MS = 8000;
+const EXISTING_CLOSED_DAYS = 30;
+const MAX_EXISTING_TASKS = 250;
 // The public address cuts a request off at 100 s, so Claude gets less than that.
 const MEETING_END_TIMEOUT_MS = 75000;
 const PAGE_READ_TIMEOUT_MS = 45000;
@@ -1070,6 +1076,7 @@ function archiveNote(record, pages) {
       summary: Array.isArray(record.summary) ? record.summary : [],
       tasks: Array.isArray(record.tasks) ? record.tasks : [],
       others: Array.isArray(record.others) ? record.others : [],
+      skipped: Array.isArray(record.skipped) ? record.skipped : [],
       text: String(record.text || ''),
       tabletReading: String(record.tabletReading || ''),
       pages: savedPages,
@@ -1214,6 +1221,10 @@ function noteFullText(note) {
     note.tasks.forEach(t => {
       lines.push(`- ${t.title}${t.dueDate ? ` (due ${t.dueDate})` : ''}${t.url ? ` ${t.url}` : ''}${t.error ? ' [NOT CREATED]' : ''}`);
     });
+  }
+  if ((note.skipped || []).length > 0) {
+    lines.push('', 'Not filed (done in the meeting or already in ClickUp):');
+    note.skipped.forEach(line => lines.push(`- ${line}`));
   }
   if ((note.others || []).length > 0) {
     lines.push('', 'Action items for other people:');
@@ -1444,8 +1455,86 @@ async function recentMeeting() {
   };
 }
 
-/** Asks Claude to read the pages. Returns {transcript, summary, customer, myTasks, others}. */
-async function summarizeMeeting({meeting, pages}) {
+function normalizeTaskName(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Reads the tasks already in the to-do list: every open task, plus tasks closed
+ * in the last EXISTING_CLOSED_DAYS days. Returns [{ref, id, name, closed, url}],
+ * newest first. Throws if ClickUp cannot be read; the caller carries on without.
+ */
+async function loadExistingTasks() {
+  const token = env('CLICKUP_TOKEN');
+  const listId = env('CLICKUP_LIST_ID');
+  if (!token || !listId) {
+    return [];
+  }
+  const base = env('CLICKUP_API_BASE', 'https://api.clickup.com/api/v2');
+  const since = Date.now() - EXISTING_CLOSED_DAYS * 24 * 60 * 60 * 1000;
+  const byId = new Map();
+  const readPages = async (extra, maxPages) => {
+    for (let page = 0; page < maxPages; page++) {
+      const params = new URLSearchParams({
+        archived: 'false',
+        subtasks: 'true',
+        order_by: 'updated',
+        page: String(page),
+        ...extra,
+      });
+      const res = await fetchWithTimeout(
+        `${base}/list/${encodeURIComponent(listId)}/task?${params}`,
+        {method: 'GET', headers: {Authorization: token}},
+        EXISTING_TASKS_TIMEOUT_MS,
+      );
+      if (!res.ok) {
+        throw new Error(`ClickUp ${res.status} while reading the to-do list`);
+      }
+      const data = await res.json();
+      const list = Array.isArray(data.tasks) ? data.tasks : [];
+      for (const task of list) {
+        if (!task || !task.id || byId.has(task.id)) {
+          continue;
+        }
+        const statusType = String((task.status && task.status.type) || '').toLowerCase();
+        const closed = statusType === 'closed' || statusType === 'done' || Boolean(task.date_closed);
+        byId.set(task.id, {
+          id: String(task.id),
+          name: String(task.name || '').replace(/\s+/g, ' ').trim(),
+          closed,
+          updated: Number(task.date_updated) || 0,
+          url: task.url || null,
+        });
+      }
+      if (data.last_page === true || list.length < 100) {
+        break;
+      }
+    }
+  };
+  // Both reads at once, and never more than EXISTING_TASKS_TIMEOUT_MS overall:
+  // the public address cuts the whole meeting request off at 100 s.
+  let timer;
+  await Promise.race([
+    Promise.all([
+      readPages({include_closed: 'false'}, 3),
+      readPages({include_closed: 'true', date_updated_gt: String(since)}, 2),
+    ]),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('ClickUp took too long')), EXISTING_TASKS_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  return [...byId.values()]
+    .filter(t => t.name)
+    .sort((a, b) => b.updated - a.updated)
+    .slice(0, MAX_EXISTING_TASKS)
+    .map((t, index) => ({...t, ref: `T${index + 1}`}));
+}
+
+/** Asks Claude to read the pages. Returns {transcript, summary, customer, myTasks, others, skipped}. */
+async function summarizeMeeting({meeting, pages, existing = []}) {
   const apiKey = env('ANTHROPIC_API_KEY');
   if (!apiKey) {
     throw Object.assign(new Error('ANTHROPIC_API_KEY is not set on the relay'), {status: 500});
@@ -1460,7 +1549,7 @@ async function summarizeMeeting({meeting, pages}) {
     `Today is ${today.weekday}, ${today.date} (${today.tz}).`,
     'Use only what is written. Do not invent decisions, people, dates, numbers or tasks. If the handwriting is empty or unreadable, return empty lists.',
     'Reply with a single JSON object and nothing else:',
-    '{"transcript": [string], "summary": [string], "customer": string, "my_tasks": [{"title": string, "details": string, "due_date": string|null}], "others": [string]}',
+    '{"transcript": [string], "summary": [string], "customer": string, "my_tasks": [{"title": string, "details": string, "due_date": string|null}], "others": [string], "not_filed": [{"item": string, "reason": "done_in_meeting"|"already_in_clickup", "existing": string|null}]}',
     '- transcript: one string per page, in order: the handwriting copied out as plain text with its line breaks. Write [?] for a word you cannot read. Leave typed lines out.',
     '- summary: 3 to 6 short lines, at most 90 characters each, covering decisions, key facts and numbers. Fewer if little was written.',
     '- customer: the customer or company the meeting is about, or an empty string for an internal meeting.',
@@ -1469,6 +1558,10 @@ async function summarizeMeeting({meeting, pages}) {
     '  details: anything written about the task that does not fit in the title, otherwise an empty string.',
     '  due_date: YYYY-MM-DD if the notes state a date or day for it (resolve a weekday to its next occurrence, today counts), otherwise null.',
     '- others: action items that belong to someone else, each as "Name: what", at most 90 characters.',
+    '- not_filed: the note-taker\'s action items that must NOT become tasks. Never put an item in both my_tasks and not_filed. Two reasons:',
+    '  done_in_meeting: the notes show it was already done during the meeting: a check mark or tick next to it, crossed out, or words such as done, submitted, sent, app is in, applied, signed up, set up, bought, already. Example: "get Brandon on message center" with "number bought, app is in" next to it is done. If you are unsure whether it is finished, it is not done: file it.',
+    '  already_in_clickup: a task in the list "Already in ClickUp" covers the same action for the same customer, even if worded differently (for example "get Brandon on billing" and "Brandon: submit his billing application"), whether it is open or completed. Give its label (like T4) in existing. Only match when it is clearly the same piece of work; a different step for the same customer is a new task.',
+    '  item: the action item in a few words, at most 90 characters.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -1489,6 +1582,10 @@ async function summarizeMeeting({meeting, pages}) {
     }
   } else {
     context.push('The calendar meeting for these notes is not known.');
+  }
+  if (existing.length > 0) {
+    context.push('', 'Already in ClickUp (the note-taker\'s to-do list: open tasks and tasks completed in the last 30 days):');
+    existing.forEach(t => context.push(`${t.ref} [${t.closed ? 'completed' : 'open'}] ${t.name.slice(0, 160)}`));
   }
   content.push({type: 'text', text: context.join('\n')});
   pages.forEach((page, index) => {
@@ -1544,7 +1641,20 @@ async function summarizeMeeting({meeting, pages}) {
       dueDate: isIsoDate(item && item.due_date) ? item.due_date : null,
     });
   }
+  const skipped = [];
+  for (const item of Array.isArray(parsed.not_filed) ? parsed.not_filed : []) {
+    const what = String((item && item.item) || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const reason = item && item.reason === 'already_in_clickup' ? 'already_in_clickup' : 'done_in_meeting';
+    if (!what) {
+      continue;
+    }
+    const match = reason === 'already_in_clickup'
+      ? existing.find(t => t.ref === String((item && item.existing) || '').trim()) || null
+      : null;
+    skipped.push({item: what, reason, existing: match});
+  }
   return {
+    skipped,
     transcript: (Array.isArray(parsed.transcript) ? parsed.transcript : []).map(t => String(t == null ? '' : t)),
     summary: cleanLines(parsed.summary, MAX_SUMMARY_LINES, MAX_SUMMARY_LINE_CHARS),
     customer: String(parsed.customer || '').trim().slice(0, 80),
@@ -1586,6 +1696,15 @@ async function clickUpCreate({name, description, dueDate}) {
   }
   const data = await res.json();
   return {id: data.id, url: data.url || null, dryRun: false};
+}
+
+/** One plain line for an action item that was not filed. */
+function skipLine(s) {
+  if (s.reason === 'already_in_clickup') {
+    const where = s.existing ? ` (${s.existing.closed ? 'completed' : 'open'}: ${s.existing.name.slice(0, 80)})` : '';
+    return `${s.item}: already in ClickUp${where}`;
+  }
+  return `${s.item}: done in the meeting`;
 }
 
 async function handleMeetingEnd(body) {
@@ -1630,7 +1749,17 @@ async function handleMeetingEnd(body) {
     }
   }
 
-  const read = await summarizeMeeting({meeting, pages});
+  // What is already in the to-do list, so nothing is filed twice.
+  let existing = [];
+  let existingChecked = true;
+  try {
+    existing = await loadExistingTasks();
+  } catch (e) {
+    existingChecked = false;
+    console.error('Meeting end: could not read the to-do list, duplicate check skipped:', e.message);
+  }
+
+  const read = await summarizeMeeting({meeting, pages, existing});
 
   const notebook = notebookName(notePath);
   const source = `Captured from Supernote${notebook ? `: ${notebook}` : ''}, ${pages.length} page${pages.length === 1 ? '' : 's'}.`;
@@ -1639,8 +1768,16 @@ async function handleMeetingEnd(body) {
     : 'From meeting notes.';
 
   const tasks = [];
+  const skipped = [...read.skipped];
   let dryRun = false;
+  const openNames = new Map(existing.map(t => [normalizeTaskName(t.name), t]));
   for (const task of read.myTasks) {
+    // Safety net: never file a task whose name is already in the list word for word.
+    const same = openNames.get(normalizeTaskName(task.title));
+    if (same) {
+      skipped.push({item: task.title, reason: 'already_in_clickup', existing: same});
+      continue;
+    }
     const description = [task.details, meetingLine, source].filter(Boolean).join('\n\n');
     try {
       const created = await clickUpCreate({name: task.title, description, dueDate: task.dueDate});
@@ -1666,6 +1803,7 @@ async function handleMeetingEnd(body) {
         customer: read.customer,
         summary: read.summary,
         tasks,
+        skipped: skipped.map(skipLine),
         others: read.others,
         text: read.transcript.join('\n\n'),
       },
@@ -1686,6 +1824,14 @@ async function handleMeetingEnd(body) {
     summary: read.summary,
     tasks,
     taskErrors: tasks.filter(t => t.error).length,
+    // Action items that were not filed: done during the meeting, or already in ClickUp.
+    skipped: skipped.map(s => ({
+      item: s.item,
+      reason: s.reason,
+      line: skipLine(s),
+      existing: s.existing ? {id: s.existing.id, name: s.existing.name, closed: s.existing.closed, url: s.existing.url} : null,
+    })),
+    duplicateCheck: existingChecked,
     others: read.others,
     pages: pages.length,
     // Where the writing stops on the last page, for placing the summary.

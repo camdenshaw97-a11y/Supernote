@@ -24,6 +24,13 @@ The plugin sends the secret in the `x-relay-secret` header.
 
 The plugin sends up to 8 page pictures and, when it knows it, the meeting they belong to. If it does not, the relay uses the calendar meeting that is running or ended most recently. Claude copies out the handwriting, writes a short summary and separates the note-taker's action items from other people's. Only the note-taker's become tasks. A `requestId` makes a repeated request safe: the same id never files twice.
 
+Before filing, the relay reads the to-do list (`CLICKUP_LIST_ID`): every open task and every task closed in the last 30 days. Claude sees those names next to the notes and leaves out two kinds of action item:
+
+- **Done in the meeting:** the notes show it was finished on the call (a tick, crossed out, or words like submitted, sent, app is in, bought, set up).
+- **Already in ClickUp:** an open or recently completed task covers the same work for the same customer, even if worded differently.
+
+A task whose name matches an existing one word for word is never filed, whatever Claude says. The reply lists what was left out under `skipped` (with a ready-made `line` and the matching task), and the notes archive keeps it too. If ClickUp cannot be read within 8 seconds the meeting is still summarized and filed as before, and the reply says `duplicateCheck: false`.
+
 ### Save page
 
 The plugin's "Save page" button sends the picture of one notebook page with its notebook path and page number. Claude copies out everything on it and gives it a short title; the page is saved in the notes archive as a note of kind `page`. Nothing is filed anywhere else. Saving the same page again after adding to it replaces the earlier copy (same notebook, same page number, and most of the earlier writing still there); otherwise it is kept as a new note. If Claude cannot be reached the picture is saved anyway and the reply says so. A relay without `NOTES_DIR` answers 503.
