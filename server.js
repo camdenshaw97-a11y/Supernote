@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.7.7';
+const VERSION = '0.7.8';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -2101,7 +2101,23 @@ function lookupEnabled() {
   return Boolean(env('LOOKUP_URL') && env('LOOKUP_KEY'));
 }
 
+/**
+ * Asks Claude for one JSON object. If the reply has none, asks once more with a
+ * reminder. Only the reply's length and stop reason are logged, never its text.
+ */
 async function claudeJson({system, content, maxTokens, timeoutMs}) {
+  try {
+    return await claudeJsonOnce({system, content, maxTokens, timeoutMs});
+  } catch (e) {
+    if (!/JSON/.test(String(e && e.message))) throw e;
+    console.warn(`Claude reply had no usable JSON (${e.message}); asking once more`);
+    const again = Array.isArray(content) ? content.slice() : [{type: 'text', text: String(content)}];
+    again.push({type: 'text', text: 'Reply with the JSON object only: start with { and end with }. No other text.'});
+    return claudeJsonOnce({system, content: again, maxTokens, timeoutMs});
+  }
+}
+
+async function claudeJsonOnce({system, content, maxTokens, timeoutMs}) {
   const apiKey = env('ANTHROPIC_API_KEY');
   if (!apiKey) {
     throw new Error('ANTHROPIC_API_KEY is not set on the relay');
@@ -2124,12 +2140,15 @@ async function claudeJson({system, content, maxTokens, timeoutMs}) {
     throw new Error(`Claude API ${res.status}`);
   }
   const data = await res.json();
-  return extractJson(
-    (data.content || [])
-      .filter(part => part.type === 'text')
-      .map(part => part.text)
-      .join(''),
-  );
+  const text = (data.content || [])
+    .filter(part => part.type === 'text')
+    .map(part => part.text)
+    .join('');
+  try {
+    return extractJson(text);
+  } catch (e) {
+    throw new Error(`${e.message} (stop: ${data.stop_reason || '?'}, ${text.length} characters)`);
+  }
 }
 
 /** Reads the circled name, company, phone or email. Returns a string, or '' if nothing readable. */
@@ -2317,7 +2336,7 @@ async function writeCard(query, facts, timeoutMs) {
   const parsed = await claudeJson({
     system,
     content: [{type: 'text', text: `Looked up: ${query}\n\nLookup data (JSON):\n${JSON.stringify({timeline: cardTimeline(facts, date), ...facts})}`}],
-    maxTokens: 800,
+    maxTokens: 1500,
     timeoutMs,
   });
   const card = finishCard(parsed || {}, query);
