@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.7.1';
+const VERSION = '0.7.2';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
