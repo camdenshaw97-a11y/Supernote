@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.7.5';
+const VERSION = '0.7.6';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -2270,6 +2270,8 @@ async function writeCard(query, facts, timeoutMs) {
     '- notes: what Camden’s own Supernote notes say that matters, with dates. At most 90 characters.',
     '- open: what is still open or needs a follow-up, most urgent first. At most 110 characters. Empty string if nothing.',
     '- Only facts from the data. Say so briefly when a source failed or was switched off. Leave a field empty rather than guess.',
+    '- Only what is current. Work out where the customer is now from the newest facts across all sources. An ask, plan or problem older than 7 days is probably done: leave it out unless something from the last 7 days shows it is still open. Never put an old request in open. Onboarding checklists and early sales details matter only while the customer is still in that stage.',
+    '- Prefer the newest facts in every section, and say nothing rather than something stale. Each date tells Camden how fresh a fact is.',
     '- Never write phone numbers or email addresses. Use short dates like Dec 3. Write tersely, no full sentences.',
     '- If several different customers matched, say so in subtitle and keep to the best match.',
   ].join('\n');
