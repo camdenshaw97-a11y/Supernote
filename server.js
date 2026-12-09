@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.8.0';
+const VERSION = '0.8.1';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -2184,6 +2184,8 @@ function cardFacts(result) {
     },
     notes: section(result.notes, 'notes', ['date', 'kind', 'title', 'snippet']),
     email: section(result.email, 'emails', ['at', 'direction', 'from', 'to', 'subject', 'snippet']),
+    // What Camden confirmed himself (remember_customer_fact). Beats everything else.
+    confirmed: (Array.isArray(result.known) ? result.known : []).map(f => ({date: f.date, fact: f.fact})),
     // The Triton admin panel, once its MCP exists and the lookup passes it on.
     ...(result.admin ? {admin: result.admin} : {}),
   };
@@ -2220,6 +2222,7 @@ function cardTimeline(facts, today) {
   for (const c of facts.whatsapp.chats || []) add(c.lastMessageAt, 'WhatsApp chat', `${c.lastFrom || '?'}: ${c.lastMessage || ''}`);
   for (const m of facts.whatsapp.mentions || []) add(m.at, `WhatsApp ${m.chat || ''}`.trim(), `${m.from || '?'}: ${m.text || ''}`);
   for (const n of facts.notes.notes || []) add(n.date, 'Supernote', [n.title, n.snippet].filter(Boolean).join(': '));
+  for (const f of facts.confirmed || []) add(f.date, 'CONFIRMED BY CAMDEN', f.fact);
   for (const m of facts.email.emails || []) add(m.at, `Email ${m.direction || ''}`.trim(), `${m.from || '?'} to ${m.to || '?'}: ${m.subject || ''}${m.snippet ? ` - ${m.snippet}` : ''}`);
   return items.sort((a, b) => b.t - a.t).slice(0, 25).map(({t, ...rest}) => rest);
 }
@@ -2324,6 +2327,7 @@ async function writeCard(query, facts, timeoutMs) {
     '- Assume progress. Onboarding steps (importing customers, logging in, account setup, onboarding checklists, previews, data sheets) are done once a customer has paid or has been onboarding for more than a few days, unless a message from the last 3 days says that step is still blocked. Never list an old setup step as open or latest.',
     '- Leave out noise: automated alerts and notifications (e.g. "unanswered for 5+ minutes"), closed or empty conversations, scheduling back-and-forth that already happened, internal chatter with no decision, and anything already answered or done.',
     '- Leave out early sales details (ad, demo, onboarding checklist) once the customer is past that stage.',
+    '- confirmed holds facts Camden confirmed himself. They are true and beat every other source: use their numbers and status, and never show anything they settle (e.g. confirmed "customers imported" means no import item anywhere on the card).',
     '- If an admin source is present, its account data beats any message about the same thing.',
     '- Never guess. Leave a field empty rather than fill it with something stale or unimportant; a short card is better than a full one.',
     '- Never write phone numbers or email addresses. Use short dates like Dec 3. Write tersely, no full sentences.',
