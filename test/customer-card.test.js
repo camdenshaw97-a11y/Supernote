@@ -111,7 +111,7 @@ const waitUp = async port => {
   await Promise.all([waitUp(P.relay), waitUp(P.render)]);
 
   let r = await req(P.relay, 'GET', '/health');
-  check('health says 0.7.4', r.json.version === '0.7.4');
+  check('health says 0.7.5', r.json.version === '0.7.5');
   r = await req(P.relay, 'GET', '/status');
   check('/status customerCard true on the Pi', r.json.customerCard === true);
   r = await req(P.render, 'GET', '/status');

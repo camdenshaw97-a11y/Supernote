@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.7.4';
+const VERSION = '0.7.5';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -197,13 +197,33 @@ function todayInTimezone() {
 }
 
 /** Pulls the first JSON object out of a model reply. */
+/** The first complete {...} object in the reply, ignoring any text before or after it. */
 function extractJson(text) {
   const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start === -1 || end <= start) {
+  if (start === -1) {
     throw new Error('No JSON object in the reply');
   }
-  return JSON.parse(text.slice(start, end + 1));
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return JSON.parse(text.slice(start, i + 1));
+      }
+    }
+  }
+  throw new Error('No complete JSON object in the reply');
 }
 
 function isIsoDate(value) {
@@ -2160,7 +2180,10 @@ const CARD_SECTIONS = [
 
 /** Never a phone number or an email address on the card, whatever came back. */
 function maskContact(text) {
-  return text.replace(/\S+@\S+\.\S+/g, '[email]').replace(/\+?\d[\d\s().-]{6,}\d/g, '[phone]');
+  // A phone number has at least 10 digits; dates and times (2026-12-07, 11:12) do not.
+  return text
+    .replace(/\S+@\S+\.\S+/g, '[email]')
+    .replace(/\+?\d[\d\s().-]{6,}\d/g, m => (m.replace(/\D/g, '').length >= 10 && !/\d{4}-\d\d-\d\d/.test(m) ?'[phone]' : m));
 }
 
 function cardText(value, max) {
@@ -2217,7 +2240,11 @@ function fallbackCard(query, facts) {
       sections: {
         business: c ? [c.pools && `${c.pools} pools`, c.currentSoftware].filter(Boolean).join(', ') : '',
         podium: p ? `Last ${p.lastActivity}${p.status ? `, ${p.status}` : ''}` : state(facts.podium),
-        whatsapp: w ? `Last ${w.lastMessageAt || '?'} from ${w.lastFrom || '?'}` : state(facts.whatsapp),
+        whatsapp: w
+          ? `Last ${w.lastMessageAt || '?'} from ${w.lastFrom || '?'}`
+          : facts.whatsapp.mentions && facts.whatsapp.mentions.length
+            ? `${facts.whatsapp.mentions[0].at}: ${facts.whatsapp.mentions[0].text}`
+            : state(facts.whatsapp),
         notes: notes.length ? notes.map(n => `${n.date}: ${n.title}`).join('; ') : state(facts.notes),
       },
     },
