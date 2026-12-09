@@ -19,7 +19,7 @@ const lookupAnswer = () =>
         highlevel: {status: 'ok', contacts: [{id: 'hl1', name: 'Dana Whitfield', company: 'Blue Lagoon Pools', email: 'dana@bluelagoon.test', phone: '+16195550142', pools: '140',
           appointments: [{date: '2026-11-20 10:00', calendar: 'Triton Demo (Gianluca)', status: 'showed'}], notes: []}]},
         podium: {status: 'ok', conversations: [{uid: 'u1', customer: 'Dana Whitfield', lastActivity: '2026-12-06 09:12', channel: 'phone +16195550142', status: 'open'}]},
-        whatsapp: {status: 'timeout', reason: 'did not answer in time', chats: []},
+        whatsapp: {status: 'ok', chats: [], mentions: {count: 7, chats: 2, newest: [{at: '2026-12-04 10:00', chat: 'Triton Sales', from: 'Gianluca', text: 'Blue Lagoon wants the demo again, call +1 619 555 0142'}]}},
         notes: {status: 'ok', notes: [{id: 'n1', date: '2026-12-03', kind: 'meeting', title: 'Demo with Blue Lagoon', snippet: 'routing'}]},
       };
 
@@ -111,7 +111,7 @@ const waitUp = async port => {
   await Promise.all([waitUp(P.relay), waitUp(P.render)]);
 
   let r = await req(P.relay, 'GET', '/health');
-  check('health says 0.7.2', r.json.version === '0.7.2');
+  check('health says 0.7.3', r.json.version === '0.7.3');
   r = await req(P.relay, 'GET', '/status');
   check('/status customerCard true on the Pi', r.json.customerCard === true);
   r = await req(P.render, 'GET', '/status');
@@ -129,11 +129,13 @@ const waitUp = async port => {
   check('query: one Claude call (card only)', state.claude.length === 1);
   check('query: no phone or email on the card', !JSON.stringify(r.json.lines).match(/619|bluelagoon\.test|@/));
   check('query: lines at most 60 characters', r.json.lines.every(l => l.length <= 60));
+  const sent = JSON.stringify(state.claude[state.claude.length - 1]);
+  check('query: WhatsApp mentions reach the card writer', sent.includes('mentionCount') && sent.includes('Triton Sales'));
   check('query: stage and subtitle', r.json.stage === 'Demo showed' && /Dana Whitfield/.test(r.json.subtitle));
   check('query: sections in order, empty ones dropped', JSON.stringify(r.json.sections.map(x => x.label)) === JSON.stringify(['Business', 'Podium', 'WhatsApp', 'Notes', 'Open']));
   check('query: no phone or email in sections', !JSON.stringify(r.json.sections).match(/619|bluelagoon\.test|@/));
   check('query: Claude never saw phone numbers or emails', !JSON.stringify(state.claude[0]).match(/6195550142|dana@bluelagoon/));
-  check('query: source statuses reported', r.json.sources.whatsapp === 'timeout' && r.json.sources.highlevel === 'ok');
+  check('query: source statuses reported', r.json.sources.whatsapp === 'ok' && r.json.sources.notes === 'ok' && r.json.sources.highlevel === 'ok');
 
   // Cache
   state.lookups = [];

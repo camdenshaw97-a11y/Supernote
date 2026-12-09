@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.7.2';
+const VERSION = '0.7.3';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -2137,7 +2137,12 @@ function cardFacts(result) {
   return {
     highlevel: section(result.highlevel, 'contacts', ['name', 'company', 'source', 'tags', 'dateAdded', 'pools', 'currentSoftware', 'goals', 'campaign', 'ad', 'appointments', 'notes']),
     podium: section(result.podium, 'conversations', ['customer', 'lastActivity', 'status']),
-    whatsapp: section(result.whatsapp, 'chats', ['name', 'lastMessageAt', 'lastFrom', 'lastMessage']),
+    whatsapp: {
+      ...section(result.whatsapp, 'chats', ['name', 'lastMessageAt', 'lastFrom', 'lastMessage']),
+      // Messages anywhere (team groups included) that mention the name or company.
+      mentions: pick(result.whatsapp && result.whatsapp.mentions && result.whatsapp.mentions.newest, ['at', 'chat', 'from', 'text']),
+      mentionCount: Number((result.whatsapp && result.whatsapp.mentions && result.whatsapp.mentions.count) || 0),
+    },
     notes: section(result.notes, 'notes', ['date', 'kind', 'title', 'snippet']),
   };
 }
@@ -2232,7 +2237,8 @@ async function writeCard(query, facts, timeoutMs) {
     '- stage: 1 to 3 words, at most 24 characters: Lead, Demo booked, Demo no-show, Demo showed, Signed up, Paid, Churned.',
     '- subtitle: the contact person and how and when they came in, e.g. "Alyson Otto, Meta ad Nov 11". At most 60 characters.',
     '- business: pools and current software. goals: their goals in a few words. At most 90 characters each.',
-    '- podium and whatsapp: last message, when and who, plus a few words; "Not found" when there is nothing. At most 90 characters each.',
+    '- podium: last message, when and who, plus a few words; "Not found" when there is nothing. At most 90 characters.',
+    '- whatsapp: their own chat if there is one; otherwise how often they come up in other chats (mentions: the newest few, mentionCount in all), the newest date, which chat and the gist. "Not found" only when both are empty. At most 90 characters.',
     '- notes: Camden\'s own Supernote notes, dates and titles. At most 120 characters.',
     '- open: anything still open or to follow up. At most 140 characters. Empty string if nothing.',
     '- Only facts from the data. Say so briefly when a source failed or was switched off. Leave a field empty rather than guess.',
