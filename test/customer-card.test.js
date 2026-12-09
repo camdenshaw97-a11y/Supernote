@@ -45,7 +45,7 @@ const stub = http.createServer((req, res) => {
       const hasImage = JSON.stringify(b.messages).includes('"type":"image"');
       const text = hasImage
         ? JSON.stringify({query: state.readReply})
-        : JSON.stringify({title: 'Blue Lagoon Pools', lines: ['Demo showed Nov 20 (Gianluca)', '140 pools', 'Call them at +1 619 555 0142 or dana@bluelagoon.test', 'Podium: open, last Dec 6', 'WhatsApp: did not answer', 'Note Dec 3: Demo with Blue Lagoon']});
+        : JSON.stringify({title: 'Blue Lagoon Pools', stage: 'Demo showed', subtitle: 'Dana Whitfield, demo Nov 20 (Gianluca)', sections: {business: '140 pools', goals: '', podium: 'Open, last Dec 6. Call them at +1 619 555 0142 or dana@bluelagoon.test', whatsapp: 'Did not answer', notes: 'Dec 3: Demo with Blue Lagoon', open: 'Send pricing'}, extra: 'ignored'});
       return json(200, {content: [{type: 'text', text}]});
     }
     if (url.pathname === '/token') return json(200, {access_token: 'g1', expires_in: 3600});
@@ -111,7 +111,7 @@ const waitUp = async port => {
   await Promise.all([waitUp(P.relay), waitUp(P.render)]);
 
   let r = await req(P.relay, 'GET', '/health');
-  check('health says 0.7.0', r.json.version === '0.7.0');
+  check('health says 0.7.1', r.json.version === '0.7.1');
   r = await req(P.relay, 'GET', '/status');
   check('/status customerCard true on the Pi', r.json.customerCard === true);
   r = await req(P.render, 'GET', '/status');
@@ -129,6 +129,9 @@ const waitUp = async port => {
   check('query: one Claude call (card only)', state.claude.length === 1);
   check('query: no phone or email on the card', !JSON.stringify(r.json.lines).match(/619|bluelagoon\.test|@/));
   check('query: lines at most 60 characters', r.json.lines.every(l => l.length <= 60));
+  check('query: stage and subtitle', r.json.stage === 'Demo showed' && /Dana Whitfield/.test(r.json.subtitle));
+  check('query: sections in order, empty ones dropped', JSON.stringify(r.json.sections.map(x => x.label)) === JSON.stringify(['Business', 'Podium', 'WhatsApp', 'Notes', 'Open']));
+  check('query: no phone or email in sections', !JSON.stringify(r.json.sections).match(/619|bluelagoon\.test|@/));
   check('query: Claude never saw phone numbers or emails', !JSON.stringify(state.claude[0]).match(/6195550142|dana@bluelagoon/));
   check('query: source statuses reported', r.json.sources.whatsapp === 'timeout' && r.json.sources.highlevel === 'ok');
 
@@ -166,7 +169,8 @@ const waitUp = async port => {
   // Claude down: plain card
   state.claudeFail = true;
   r = await card(P.relay, {requestId: 'c1', query: 'Blue Lagoon'});
-  check('Claude down: plain card without phone or email', r.status === 200 && r.json.written === 'plain' && !JSON.stringify(r.json.lines).match(/619|@/));
+  check('Claude down: plain card without phone or email', r.status === 200 && r.json.written === 'plain' && !JSON.stringify(r.json).match(/619|@/));
+  check('Claude down: plain card has sections', Array.isArray(r.json.sections) && r.json.sections.some(x => x.label === 'Podium'));
   state.claudeFail = false;
 
   // Lookup refuses the query
