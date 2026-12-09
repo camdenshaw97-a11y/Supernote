@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.8.2';
+const VERSION = '0.8.3';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -2184,7 +2184,7 @@ function cardFacts(result) {
     },
     notes: section(result.notes, 'notes', ['date', 'kind', 'title', 'snippet']),
     email: section(result.email, 'emails', ['at', 'direction', 'from', 'to', 'subject', 'snippet']),
-    granola: section(result.granola, 'meetings', ['at', 'title', 'summary']),
+    granola: section(result.granola, 'meetings', ['at', 'upcoming', 'title', 'summary']),
     calendly: section(result.calendly, 'bookings', ['at', 'event', 'status', 'rescheduled', 'invitee', 'answers']),
     // What Camden confirmed himself (remember_customer_fact). Beats everything else.
     confirmed: (Array.isArray(result.known) ? result.known : []).map(f => ({date: f.date, fact: f.fact})),
@@ -2225,7 +2225,7 @@ function cardTimeline(facts, today) {
   for (const m of facts.whatsapp.mentions || []) add(m.at, `WhatsApp ${m.chat || ''}`.trim(), `${m.from || '?'}: ${m.text || ''}`);
   for (const n of facts.notes.notes || []) add(n.date, 'Supernote', [n.title, n.snippet].filter(Boolean).join(': '));
   for (const f of facts.confirmed || []) add(f.date, 'CONFIRMED BY CAMDEN', f.fact);
-  for (const m of facts.granola.meetings || []) add(m.at, 'Granola meeting notes', `${m.title}${m.summary ? ` - ${m.summary}` : ''}`);
+  for (const m of facts.granola.meetings || []) add(m.at, m.upcoming ? 'UPCOMING meeting (calendar)' : 'Granola meeting notes', `${m.title}${m.summary ? ` - ${m.summary}` : ''}`);
   for (const b of facts.calendly.bookings || []) add(b.at, 'Calendly booking', `${b.event}, ${b.status}${b.rescheduled ? ' (rescheduled)' : ''}${b.answers ? ` - ${b.answers}` : ''}`);
   for (const m of facts.email.emails || []) add(m.at, `Email ${m.direction || ''}`.trim(), `${m.from || '?'} to ${m.to || '?'}: ${m.subject || ''}${m.snippet ? ` - ${m.snippet}` : ''}`);
   return items.sort((a, b) => b.t - a.t).slice(0, 25).map(({t, ...rest}) => rest);
