@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.7.6';
+const VERSION = '0.7.7';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -2164,7 +2164,43 @@ function cardFacts(result) {
       mentionCount: Number((result.whatsapp && result.whatsapp.mentions && result.whatsapp.mentions.count) || 0),
     },
     notes: section(result.notes, 'notes', ['date', 'kind', 'title', 'snippet']),
+    // The Triton admin panel, once its MCP exists and the lookup passes it on.
+    ...(result.admin ? {admin: result.admin} : {}),
   };
+}
+
+/**
+ * Every dated fact from every source in one list, newest first, each with its
+ * age in days, so the card is worked out from the most recent data points.
+ */
+function cardTimeline(facts, today) {
+  const now = Date.parse(`${today}T12:00:00Z`);
+  const items = [];
+  const add = (when, source, text) => {
+    const t = Date.parse(String(when || '').replace(' ', 'T'));
+    if (!Number.isFinite(t) || !text) return;
+    items.push({
+      t,
+      date: new Date(t).toISOString().slice(0, 10),
+      daysAgo: Math.max(0, Math.round((now - t) / 86400000)),
+      source,
+      text: String(text).replace(/\s+/g, ' ').slice(0, 240),
+    });
+  };
+  for (const c of facts.highlevel.contacts || []) {
+    add(c.dateAdded, 'HighLevel', `came in${c.source ? ` via ${c.source}` : ''}`);
+    for (const a of Array.isArray(c.appointments) ? c.appointments : []) {
+      if (a && typeof a === 'object') add(a.startTime || a.date || a.start, 'HighLevel', `appointment${a.title ? `: ${a.title}` : ''}${a.status ? ` (${a.status})` : ''}`);
+    }
+    for (const n of Array.isArray(c.notes) ? c.notes : []) {
+      if (n && typeof n === 'object') add(n.date || n.dateAdded, 'HighLevel note', n.body || n.text);
+    }
+  }
+  for (const c of facts.podium.conversations || []) add(c.lastActivity, 'Podium', `texts${c.status ? `, ${c.status}` : ''}`);
+  for (const c of facts.whatsapp.chats || []) add(c.lastMessageAt, 'WhatsApp chat', `${c.lastFrom || '?'}: ${c.lastMessage || ''}`);
+  for (const m of facts.whatsapp.mentions || []) add(m.at, `WhatsApp ${m.chat || ''}`.trim(), `${m.from || '?'}: ${m.text || ''}`);
+  for (const n of facts.notes.notes || []) add(n.date, 'Supernote', [n.title, n.snippet].filter(Boolean).join(': '));
+  return items.sort((a, b) => b.t - a.t).slice(0, 25).map(({t, ...rest}) => rest);
 }
 
 const foundAnything = facts => ['highlevel', 'podium', 'whatsapp', 'notes'].some(k => Object.values(facts[k]).some(v => Array.isArray(v) && v.length > 0));
@@ -2272,12 +2308,15 @@ async function writeCard(query, facts, timeoutMs) {
     '- Only facts from the data. Say so briefly when a source failed or was switched off. Leave a field empty rather than guess.',
     '- Only what is current. Work out where the customer is now from the newest facts across all sources. An ask, plan or problem older than 7 days is probably done: leave it out unless something from the last 7 days shows it is still open. Never put an old request in open. Onboarding checklists and early sales details matter only while the customer is still in that stage.',
     '- Prefer the newest facts in every section, and say nothing rather than something stale. Each date tells Camden how fresh a fact is.',
+    '- Start from timeline (every dated fact, newest first, with daysAgo) and deduce where the customer is now. A later fact settles an earlier one: if they later talk about routes, billing, techs, invoices or daily use, earlier setup steps such as importing customers are done. If an admin source is present, its account data beats any message about the same thing.',
+    '- stage is where they are now, from the newest facts, not where they were when they came in.',
+    '- open: only things the newest facts show are still waiting, each with the date it was last raised.',
     '- Never write phone numbers or email addresses. Use short dates like Dec 3. Write tersely, no full sentences.',
     '- If several different customers matched, say so in subtitle and keep to the best match.',
   ].join('\n');
   const parsed = await claudeJson({
     system,
-    content: [{type: 'text', text: `Looked up: ${query}\n\nLookup data (JSON):\n${JSON.stringify(facts)}`}],
+    content: [{type: 'text', text: `Looked up: ${query}\n\nLookup data (JSON):\n${JSON.stringify({timeline: cardTimeline(facts, date), ...facts})}`}],
     maxTokens: 800,
     timeoutMs,
   });
