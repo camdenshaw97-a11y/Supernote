@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.8.3';
+const VERSION = '0.8.4';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -2184,7 +2184,7 @@ function cardFacts(result) {
     },
     notes: section(result.notes, 'notes', ['date', 'kind', 'title', 'snippet']),
     email: section(result.email, 'emails', ['at', 'direction', 'from', 'to', 'subject', 'snippet']),
-    granola: section(result.granola, 'meetings', ['at', 'upcoming', 'title', 'summary']),
+    granola: section(result.granola, 'meetings', ['at', 'upcoming', 'quote', 'title', 'summary']),
     calendly: section(result.calendly, 'bookings', ['at', 'event', 'status', 'rescheduled', 'invitee', 'answers']),
     // What Camden confirmed himself (remember_customer_fact). Beats everything else.
     confirmed: (Array.isArray(result.known) ? result.known : []).map(f => ({date: f.date, fact: f.fact})),
@@ -2225,10 +2225,10 @@ function cardTimeline(facts, today) {
   for (const m of facts.whatsapp.mentions || []) add(m.at, `WhatsApp ${m.chat || ''}`.trim(), `${m.from || '?'}: ${m.text || ''}`);
   for (const n of facts.notes.notes || []) add(n.date, 'Supernote', [n.title, n.snippet].filter(Boolean).join(': '));
   for (const f of facts.confirmed || []) add(f.date, 'CONFIRMED BY CAMDEN', f.fact);
-  for (const m of facts.granola.meetings || []) add(m.at, m.upcoming ? 'UPCOMING meeting (calendar)' : 'Granola meeting notes', `${m.title}${m.summary ? ` - ${m.summary}` : ''}`);
+  for (const m of facts.granola.meetings || []) add(m.at, m.upcoming ? 'UPCOMING meeting (calendar)' : m.quote ? 'Granola transcript (their own words)' : 'Granola meeting notes', `${m.title}${m.summary ? ` - ${m.summary}` : ''}`);
   for (const b of facts.calendly.bookings || []) add(b.at, 'Calendly booking', `${b.event}, ${b.status}${b.rescheduled ? ' (rescheduled)' : ''}${b.answers ? ` - ${b.answers}` : ''}`);
   for (const m of facts.email.emails || []) add(m.at, `Email ${m.direction || ''}`.trim(), `${m.from || '?'} to ${m.to || '?'}: ${m.subject || ''}${m.snippet ? ` - ${m.snippet}` : ''}`);
-  return items.sort((a, b) => b.t - a.t).slice(0, 25).map(({t, ...rest}) => rest);
+  return items.sort((a, b) => b.t - a.t).slice(0, 40).map(({t, ...rest}) => rest);
 }
 
 const foundAnything = facts => ['highlevel', 'podium', 'whatsapp', 'notes', 'email', 'granola', 'calendly'].some(k => Object.values(facts[k]).some(v => Array.isArray(v) && v.length > 0));
@@ -2321,8 +2321,8 @@ async function writeCard(query, facts, timeoutMs) {
     '{"title": string, "stage": string, "subtitle": string, "sections": {"business": string, "goals": string, "status": string, "latest": string, "open": string}}',
     '- title: the company, or the person\'s name if there is no company. At most 40 characters.',
     '- subtitle: the contact person and how and when they came in, e.g. "Alyson Otto, Meta ad Nov 11". At most 60 characters.',
-    '- stage: where they are now, 1 to 3 words, at most 24 characters: Lead, Demo booked, Demo no-show, Demo showed, Signed up, Paid, Onboarding, Live, At risk, Churned.',
-    '- business: the size of the business and what they used before. Use the most exact and most recent number any source states (an email, note or message saying "about 600 pools" beats a booking-form range like "501-1,000"); give a range only when nothing more exact exists. At most 80 characters.',
+    '- stage: where they are now, 1 to 3 words, at most 24 characters: Lead, Demo booked, Demo no-show, Demo showed, Signed up, Paid, Onboarding, Live, At risk, Churned. Onboarding only while setup is really still under way. Once they have paid and their customers are imported or the account is set up or they are using the app, the stage is Live, even if they complained about how onboarding went. Use At risk only for a recent sign they may leave.',
+    '- business: the size of the business and what they used before. Granola transcript excerpts are their own words in meetings and are the best source for exact numbers. Use the most exact and most recent number any source states (an email, note or message saying "about 600 pools" beats a booking-form range like "501-1,000"); give a range only when nothing more exact exists. At most 80 characters.',
     '- goals: what they want from Triton, in a few words. At most 80 characters.',
     '- status: where they are with Triton now, e.g. "Paid; live since Nov 30; customers imported; 3 techs". Only what is stated or clearly implied. At most 90 characters.',
     '- latest: the newest thing that matters for the next conversation, from any source, with its date: a question they asked, a complaint, a request, a decision, a promise made to them. At most 110 characters. Empty if nothing meaningful is recent.',
@@ -2438,7 +2438,7 @@ async function handleCustomerCard(body) {
     sections: card.sections,
     lines: card.lines,
     written,
-    sources: Object.fromEntries(['highlevel', 'podium', 'whatsapp', 'notes'].map(k => [k, facts[k].status])),
+    sources: Object.fromEntries(['highlevel', 'podium', 'whatsapp', 'notes', 'email', 'granola', 'calendly'].filter(k => facts[k]).map(k => [k, facts[k].status])),
     tookMs: Date.now() - started,
   };
   if (requestId) {
