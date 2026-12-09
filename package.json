@@ -1,6 +1,6 @@
 {
   "name": "nomad-bridge-relay",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "private": true,
   "description": "Relay between the Nomad Bridge Supernote plugin and Claude, ClickUp, Linear, Slack and Google Calendar.",
   "main": "server.js",

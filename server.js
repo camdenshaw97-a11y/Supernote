@@ -63,7 +63,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.7.3';
+const VERSION = '0.7.4';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -2150,12 +2150,12 @@ function cardFacts(result) {
 const foundAnything = facts => ['highlevel', 'podium', 'whatsapp', 'notes'].some(k => Object.values(facts[k]).some(v => Array.isArray(v) && v.length > 0));
 
 const CARD_SECTIONS = [
-  ['business', 'Business', 90],
-  ['goals', 'Goals', 90],
-  ['podium', 'Podium', 90],
-  ['whatsapp', 'WhatsApp', 90],
-  ['notes', 'Notes', 120],
-  ['open', 'Open', 140],
+  ['business', 'Business', 80],
+  ['goals', 'Goals', 80],
+  ['podium', 'Podium', 80],
+  ['whatsapp', 'WhatsApp', 80],
+  ['notes', 'Notes', 90],
+  ['open', 'Open', 110],
 ];
 
 /** Never a phone number or an email address on the card, whatever came back. */
@@ -2236,11 +2236,12 @@ async function writeCard(query, facts, timeoutMs) {
     '- title: the company, or the person\'s name if there is no company. At most 40 characters.',
     '- stage: 1 to 3 words, at most 24 characters: Lead, Demo booked, Demo no-show, Demo showed, Signed up, Paid, Churned.',
     '- subtitle: the contact person and how and when they came in, e.g. "Alyson Otto, Meta ad Nov 11". At most 60 characters.',
-    '- business: pools and current software. goals: their goals in a few words. At most 90 characters each.',
-    '- podium: last message, when and who, plus a few words; "Not found" when there is nothing. At most 90 characters.',
-    '- whatsapp: their own chat if there is one; otherwise how often they come up in other chats (mentions: the newest few, mentionCount in all), the newest date, which chat and the gist. "Not found" only when both are empty. At most 90 characters.',
-    '- notes: Camden\'s own Supernote notes, dates and titles. At most 120 characters.',
-    '- open: anything still open or to follow up. At most 140 characters. Empty string if nothing.',
+    '- Every section says what matters for Camden’s next conversation or meeting with this customer: what was said, asked, promised or decided, and what is waiting. Not metadata: no message counts, channel names, "no message text" or "no own chat".',
+    '- business: pools and current software. goals: their goals in a few words. At most 80 characters each.',
+    '- podium: the gist of their latest texts and when, e.g. "Dec 7: asked when the import finishes". If the texts have no content, just the date and whether it is closed. "Not found" when there is nothing. At most 80 characters.',
+    '- whatsapp: the gist of what Camden and the team said about them or with them, newest first, with dates, e.g. "Dec 4: asked Jake how soon her customers can be imported". Use their own chat and the messages that mention them (mentions). "Not found" only when both are empty. At most 80 characters.',
+    '- notes: what Camden’s own Supernote notes say that matters, with dates. At most 90 characters.',
+    '- open: what is still open or needs a follow-up, most urgent first. At most 110 characters. Empty string if nothing.',
     '- Only facts from the data. Say so briefly when a source failed or was switched off. Leave a field empty rather than guess.',
     '- Never write phone numbers or email addresses. Use short dates like Dec 3. Write tersely, no full sentences.',
     '- If several different customers matched, say so in subtitle and keep to the best match.',
