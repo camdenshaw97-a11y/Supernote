@@ -2483,7 +2483,8 @@ const ASK_CLAUDE_TIMEOUT_MS = 25000;
 const ASK_MAX_NOTES = 8;
 const ASK_MAX_CHARS = 40000;
 const ASK_MAX_LINES = 10;
-const ASK_MAX_LINE_CHARS = 60;
+// The tablet draws the answer as a picture and wraps it, so a line is one point.
+const ASK_MAX_LINE_CHARS = 120;
 const ASK_MAX_SOURCES = 4;
 const askAnswers = new Map();
 
@@ -2603,7 +2604,7 @@ async function answerFromNotes(question, ranked, timeoutMs) {
     'For each fact, say which note it came from by its date (for example "Nov 17 meeting").',
     'If the notes do not answer the question, say so plainly in the first line, then give what they say that is closest. Never guess or add outside knowledge.',
     'Reply with a single JSON object and nothing else: {"lines": [string], "source_ids": [string]}',
-    `- lines: at most ${ASK_MAX_LINES} short lines of plain text, each at most ${ASK_MAX_LINE_CHARS} characters. No markdown.`,
+    `- lines: at most ${ASK_MAX_LINES} lines of plain text, one point each, each at most ${ASK_MAX_LINE_CHARS} characters. Usually 2 to 5 are enough. No markdown.`,
     `- source_ids: the ids of the notes the answer uses, most important first, at most ${ASK_MAX_SOURCES}.`,
   ].join('\n');
   const content = [{type: 'text', text: `Question: ${question}\n\nNotes:\n\n${blocks.join('\n\n')}`}];

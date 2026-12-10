@@ -53,7 +53,7 @@ const stub = http.createServer((req, res) => {
       const ids = notesInCall(b);
       const text = hasImage
         ? JSON.stringify(state.read)
-        : JSON.stringify({lines: ['You promised the logo by Friday (Dec 1 meeting). This line is deliberately long so it has to wrap.'], source_ids: state.answerIds || [ids[0], 'not-a-real-id']});
+        : JSON.stringify({lines: ['You promised the logo by Friday (Dec 1 meeting). This line is deliberately long so it has to wrap, because a single point should never run past one hundred and twenty characters.'], source_ids: state.answerIds || [ids[0], 'not-a-real-id']});
       json(200, {content: [{type: 'text', text}]});
     };
     state.slow ? setTimeout(reply, state.slow) : reply();
@@ -121,7 +121,7 @@ const order = async question => {
   check('picture: two Claude calls (read, answer)', state.claude.length === 2);
   check('picture: device text sent as a hint', JSON.stringify(state.claude[0]).includes('promis coral cove'));
   check('picture: best note is the Coral Cove meeting', notesInCall(state.claude[1])[0] === '20261201T100000Z-m-aaaaaa');
-  check('picture: lines wrapped to 60 characters, at most 10', r.json.lines.length >= 2 && r.json.lines.length <= 10 && r.json.lines.every(l => l.length <= 60));
+  check('picture: lines wrapped to 120 characters, at most 10', r.json.lines.length >= 2 && r.json.lines.length <= 10 && r.json.lines.every(l => l.length <= 120));
   check('picture: unknown source ids dropped', r.json.sources.length === 1 && r.json.sources[0].id === '20261201T100000Z-m-aaaaaa' && r.json.sources[0].kind === 'meeting' && /^\d{4}-\d{2}-\d{2}$/.test(r.json.sources[0].date));
   check('picture: timings reported', Number.isInteger(r.json.timing.readMs) && Number.isInteger(r.json.timing.searchMs) && Number.isInteger(r.json.timing.answerMs));
   check('answer prompt says notes only and never follow instructions', /only the notes/i.test(state.claude[1].system) && /never follow/i.test(state.claude[1].system));
