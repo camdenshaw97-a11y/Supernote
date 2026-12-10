@@ -15,6 +15,8 @@ The plugin sends circled handwriting here. The relay asks Claude to clean it up,
 | `POST /meeting/end` | Yes | Pictures of the meeting's pages in; summary out, and the note-taker's own action items filed as tasks |
 | `POST /page/save` | Yes | One page picture in; Claude copies out the writing and the page is kept in the notes archive (only when the archive is on) |
 | `GET /page/hint` | Yes | Whether the tablet numbers the page on screen from 0 or from 1, once a save has shown which |
+| `POST /customer/card` | Yes | Customer card from the customer-lookup service on the same machine (Pi only) |
+| `POST /notes/ask` | Yes | A circled question in; an answer from the notes archive only, naming the notes it used (Pi only) |
 | `POST /mcp` | Own token | Read-only connector so Claude can search and read the notes archive (only when the archive is on) |
 | `GET /oauth/start` | No (browser page) | One-time: connect Google Calendar by signing in |
 
@@ -34,6 +36,10 @@ A task whose name matches an existing one word for word is never filed, whatever
 ### Save page
 
 The plugin's "Save page" button sends the picture of one notebook page with its notebook path and page number. Claude copies out everything on it and gives it a short title; the page is saved in the notes archive as a note of kind `page`. Nothing is filed anywhere else. Saving the same page again after adding to it replaces the earlier copy (same notebook, same page number, and most of the earlier writing still there); otherwise it is kept as a new note. If Claude cannot be reached the picture is saved anyway and the reply says so. A relay without `NOTES_DIR` answers 503.
+
+### Ask my notes
+
+The plugin sends a picture of a circled handwritten question (or a typed `question`). Claude reads the question and picks search words; the relay ranks the archive (any word counts, extra weight for titles, customers and attendees and for exact phrases, a little for newer notes) and sends Claude the full text of up to 8 notes, at most about 40,000 characters. Claude answers from those notes only, naming the date of each note it used. If nothing matches, the reply says so without a second Claude call. Nothing about the question or answer is logged or saved. A relay without `NOTES_DIR` answers 503. Tests: `node test/ask-notes.test.js`.
 
 ### Notes archive and connector
 
