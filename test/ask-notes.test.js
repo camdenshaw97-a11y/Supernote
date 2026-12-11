@@ -104,7 +104,7 @@ const order = async question => {
   await Promise.all([waitUp(P.relay), waitUp(P.render)]);
 
   let r = await req(P.relay, 'GET', '/health');
-  check('health says 0.9.0', r.json.version === '0.9.0');
+  check('health says the package version', r.json.version === require('../package.json').version);
   r = await req(P.relay, 'GET', '/status');
   check('/status askNotes true with the archive', r.json.askNotes === true);
   r = await req(P.render, 'GET', '/status');
