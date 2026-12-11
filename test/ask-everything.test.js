@@ -79,7 +79,7 @@ async function until(id) {
     }
   }
   let r = await req('GET', '/status');
-  check('/status askMode claude-code', r.json.askMode === 'claude-code' && r.json.askNotes === true && r.json.version === '0.9.1');
+  check('/status askMode claude-code', r.json.askMode === 'claude-code' && r.json.askNotes === true && r.json.version === require('../package.json').version);
 
   // Picture question
   setMode('ok');

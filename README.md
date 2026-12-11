@@ -12,6 +12,7 @@ The plugin sends circled handwriting here. The relay asks Claude to clean it up,
 | `GET /status` | Yes | Shows which keys are configured |
 | `POST /capture` | Yes | Handwriting in, task out |
 | `GET /meeting/upcoming` | Yes | Calendar events for the next day and a half |
+| `GET /today` | Yes | One day for the Today page: that day's work meetings with two brief lines each, and the "to do" tasks in the to-do list, in order |
 | `POST /meeting/end` | Yes | Pictures of the meeting's pages in; summary out, and the note-taker's own action items filed as tasks |
 | `POST /page/save` | Yes | One page picture in; Claude copies out the writing and the page is kept in the notes archive (only when the archive is on) |
 | `GET /page/hint` | Yes | Whether the tablet numbers the page on screen from 0 or from 1, once a save has shown which |
@@ -32,6 +33,10 @@ Before filing, the relay reads the to-do list (`CLICKUP_LIST_ID`): every open ta
 - **Already in ClickUp:** an open or recently completed task covers the same work for the same customer, even if worded differently.
 
 A task whose name matches an existing one word for word is never filed, whatever Claude says. The reply lists what was left out under `skipped` (with a ready-made `line` and the matching task), and the notes archive keeps it too. If ClickUp cannot be read within 8 seconds the meeting is still summarized and filed as before, and the reply says `duplicateCheck: false`.
+
+### Today page
+
+`GET /today` (optional `?date=YYYY-MM-DD`, default today in `TIMEZONE`) returns `{dateLabel, meetings: [{time, title, brief, done}], todos: [{name, due}], todoTotal, meetingsOk, todosOk, warnings}`. Meetings are the day's work meetings from the same calendar and briefs as Meeting -> Start (whole local day, `done` once ended; title cut to 44 characters, at most 2 brief lines of 56). To-dos are the open tasks in `CLICKUP_LIST_ID` whose status is "to do" (`TODO_STATUSES`, comma separated, can change that): overdue first (oldest first), due today, due later (soonest first), then no due date (newest first); at most 12, `todoTotal` counts all. Due labels: `overdue Nov 28`, `due today`, `due Fri`, `due Dec 20`. If the calendar or ClickUp fails, the rest is still returned with a plain warning; 20-second limit; a complete answer is cached for 60 seconds. Read-only. Tests: `node test/today.test.js`.
 
 ### Save page
 

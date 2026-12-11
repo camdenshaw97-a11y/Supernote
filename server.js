@@ -77,7 +77,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.9.1';
+const VERSION = '0.10.0';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -911,13 +911,28 @@ function customerEmails(people) {
 }
 
 async function upcomingMeetings() {
+  const now = currentTime();
+  const from = new Date(now.getTime() - MEETING_GRACE_MS);
+  const to = new Date(now.getTime() + MEETING_LOOKAHEAD_MS);
+  const {source, found} = await meetingsBetween(from, to, now);
+  return {
+    ok: true,
+    source,
+    now: now.toISOString(),
+    today: dayLabel(now),
+    events: found.slice(0, MAX_MEETINGS),
+  };
+}
+
+/**
+ * Work meetings that overlap [from, to], with header and brief, sorted by start.
+ * Shared by Meeting -> Start (next day and a half) and the Today page (one day).
+ */
+async function meetingsBetween(from, to, now) {
   const source = calendarSource();
   if (!source) {
     throw Object.assign(new Error('No calendar is connected to the relay yet'), {status: 500});
   }
-  const now = currentTime();
-  const from = new Date(now.getTime() - MEETING_GRACE_MS);
-  const to = new Date(now.getTime() + MEETING_LOOKAHEAD_MS);
   const raw = source === 'google' ? await googleEvents(from, to) : await icsEvents(from, to);
   let briefs = [];
   try {
@@ -971,13 +986,237 @@ async function upcomingMeetings() {
   }
 
   found.sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title));
+  return {source, found};
+}
+
+// ---------------------------------------------------------------------------
+// Today page (relay 0.10.0)
+//
+// GET /today[?date=YYYY-MM-DD] gives the plugin one day laid out for paper:
+// that day's work meetings (with the first lines of their briefs) and the
+// "to do" tasks in the to-do list, in a sensible order. Read-only: nothing in
+// ClickUp or the calendar is changed. If one source fails the other is still
+// returned, with a plain warning.
+// ---------------------------------------------------------------------------
+
+const TODAY_TOTAL_MS = 20000;
+const TODAY_PART_MS = 18000;
+const TODAY_CACHE_MS = 60 * 1000;
+const TODAY_MAX_TODOS = 12;
+const TODAY_TITLE_CHARS = 44;
+const TODAY_BRIEF_LINES = 2;
+const TODAY_BRIEF_CHARS = 56;
+const TODAY_TODO_CHARS = 48;
+const TODO_PAGE_SIZE = 100;
+const TODO_MAX_PAGES = 5;
+let todayCache = new Map();
+
+function cutText(text, max) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) {
+    return clean;
+  }
+  return `${clean.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** The status names counted as "to do" (lower case). TODO_STATUSES can override. */
+function todoStatuses() {
+  return env('TODO_STATUSES', 'to do')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** The UTC instant of local midnight at the start of isoDay (YYYY-MM-DD) in TIMEZONE. */
+function localMidnight(isoDay) {
+  const [y, m, d] = isoDay.split('-').map(Number);
+  const target = Date.UTC(y, m - 1, d);
+  let guess = target;
+  const tz = env('TIMEZONE', 'America/Los_Angeles');
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  for (let i = 0; i < 3; i++) {
+    const p = Object.fromEntries(fmt.formatToParts(new Date(guess)).map(x => [x.type, x.value]));
+    const wall = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
+    guess += target - wall;
+  }
+  return new Date(guess);
+}
+
+function addDays(isoDay, n) {
+  const [y, m, d] = isoDay.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+/** Whole days from day a to day b (both YYYY-MM-DD). */
+function dayDiff(a, b) {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+}
+
+/** "overdue Nov 28", "due today", "due Fri", "due Dec 20", or '' for no due date. */
+function dueLabel(dueMs, isoDay) {
+  if (!Number.isFinite(dueMs) || dueMs <= 0) {
+    return '';
+  }
+  const p = tzParts(new Date(dueMs));
+  const diff = dayDiff(isoDay, p.isoDay);
+  if (diff < 0) {
+    return `overdue ${p.month} ${p.day}`;
+  }
+  if (diff === 0) {
+    return 'due today';
+  }
+  if (diff < 7) {
+    return `due ${p.weekday}`;
+  }
+  return `due ${p.month} ${p.day}`;
+}
+
+/** Open tasks in the to-do list whose status is "to do", in page order. */
+async function loadTodoTasks() {
+  const token = env('CLICKUP_TOKEN');
+  const listId = env('CLICKUP_LIST_ID');
+  if (!token || !listId) {
+    throw new Error('ClickUp is not set up on the relay');
+  }
+  const base = env('CLICKUP_API_BASE', 'https://api.clickup.com/api/v2');
+  const wanted = todoStatuses();
+  const out = [];
+  const seen = new Set();
+  for (let page = 0; page < TODO_MAX_PAGES; page++) {
+    const params = new URLSearchParams({archived: 'false', include_closed: 'false', subtasks: 'true', page: String(page)});
+    for (const status of wanted) {
+      params.append('statuses[]', status);
+    }
+    const res = await fetchWithTimeout(
+      `${base}/list/${encodeURIComponent(listId)}/task?${params}`,
+      {method: 'GET', headers: {Authorization: token}},
+      CLICKUP_TIMEOUT_MS,
+    );
+    if (!res.ok) {
+      throw new Error(`ClickUp ${res.status} while reading the to-do list`);
+    }
+    const data = await res.json();
+    const list = Array.isArray(data.tasks) ? data.tasks : [];
+    for (const task of list) {
+      if (!task || !task.id || seen.has(task.id)) {
+        continue;
+      }
+      seen.add(task.id);
+      const status = String((task.status && task.status.status) || '').trim().toLowerCase();
+      const type = String((task.status && task.status.type) || '').toLowerCase();
+      // Checked here as well, in case ClickUp ignores the status filter.
+      if (!wanted.includes(status) || type === 'closed' || type === 'done' || task.date_closed) {
+        continue;
+      }
+      const name = String(task.name || '').replace(/\s+/g, ' ').trim();
+      if (!name) {
+        continue;
+      }
+      out.push({name, dueMs: Number(task.due_date) || 0, createdMs: Number(task.date_created) || 0});
+    }
+    if (data.last_page === true || list.length < TODO_PAGE_SIZE) {
+      break;
+    }
+  }
+  return out;
+}
+
+/** Overdue (oldest first), due today, due later (soonest first), no due date (newest first). */
+function orderTodos(tasks, isoDay) {
+  const group = t => {
+    if (!t.dueMs) {
+      return 3;
+    }
+    const diff = dayDiff(isoDay, tzParts(new Date(t.dueMs)).isoDay);
+    return diff < 0 ? 0 : diff === 0 ? 1 : 2;
+  };
+  return tasks
+    .map(t => ({...t, group: group(t)}))
+    .sort((a, b) => a.group - b.group || (a.group === 3 ? b.createdMs - a.createdMs : a.dueMs - b.dueMs) || a.name.localeCompare(b.name));
+}
+
+/** Rejects after ms with a plain message, so one slow source cannot hold the page. */
+function withLimit(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function buildToday(isoDay) {
+  const now = currentTime();
+  const dayStart = localMidnight(isoDay);
+  const dayEnd = localMidnight(addDays(isoDay, 1));
+  const warnings = [];
+
+  const meetingsPart = withLimit(meetingsBetween(dayStart, dayEnd, now), TODAY_PART_MS, 'calendar took too long')
+    .then(({found}) =>
+      found.map(m => ({
+        time: m.time,
+        title: cutText(m.title, TODAY_TITLE_CHARS),
+        brief: (m.brief || []).slice(0, TODAY_BRIEF_LINES).map(line => cutText(line, TODAY_BRIEF_CHARS)).filter(Boolean),
+        done: Date.parse(m.end) <= now.getTime(),
+        start: m.start,
+      })),
+    )
+    .catch(e => {
+      console.error('Today page: calendar failed:', e.message);
+      warnings.push("Couldn't reach the calendar.");
+      return null;
+    });
+
+  const todosPart = withLimit(loadTodoTasks(), TODAY_PART_MS, 'ClickUp took too long')
+    .then(tasks => orderTodos(tasks, isoDay))
+    .catch(e => {
+      console.error('Today page: ClickUp failed:', e.message);
+      warnings.push("Couldn't reach ClickUp.");
+      return null;
+    });
+
+  const [meetings, todos] = await Promise.all([meetingsPart, todosPart]);
+  // Calendar warning first, whichever finished first.
+  warnings.sort();
   return {
     ok: true,
-    source,
-    now: now.toISOString(),
-    today: dayLabel(now),
-    events: found.slice(0, MAX_MEETINGS),
+    date: isoDay,
+    dateLabel: dayLabel(new Date(dayStart.getTime() + 12 * 3600 * 1000)),
+    meetingsOk: meetings !== null,
+    todosOk: todos !== null,
+    meetings: meetings || [],
+    todos: (todos || []).slice(0, TODAY_MAX_TODOS).map(t => ({name: cutText(t.name, TODAY_TODO_CHARS), due: dueLabel(t.dueMs, isoDay)})),
+    todoTotal: todos ? todos.length : 0,
+    warnings,
   };
+}
+
+async function handleToday(dateParam) {
+  let isoDay = tzParts(currentTime()).isoDay;
+  if (dateParam) {
+    const ms = isIsoDate(dateParam) ? Date.parse(`${dateParam}T00:00:00Z`) : NaN;
+    const real = !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === dateParam;
+    if (!real) {
+      throw Object.assign(new Error('date must be YYYY-MM-DD'), {status: 400});
+    }
+    isoDay = dateParam;
+  }
+  const cached = todayCache.get(isoDay);
+  if (cached && Date.now() - cached.at < TODAY_CACHE_MS) {
+    return cached.data;
+  }
+  const data = await withLimit(buildToday(isoDay), TODAY_TOTAL_MS, 'The Today page took too long. Try again in a minute.').catch(e => {
+    throw Object.assign(e, {status: e.status || 504});
+  });
+  // Only a complete answer is kept, so a failed source is tried again next time.
+  if (data.meetingsOk && data.todosOk) {
+    todayCache = new Map([...todayCache].filter(([, v]) => Date.now() - v.at < TODAY_CACHE_MS));
+    todayCache.set(isoDay, {at: Date.now(), data});
+  }
+  return data;
 }
 
 /** Step 1 of connecting Google Calendar: send the browser to Google. */
@@ -3262,6 +3501,7 @@ const server = http.createServer(async (req, res) => {
         askMode: askAgentEnabled() ? 'claude-code' : notesDir() ? 'archive' : false,
         notesConnector: mcpEnabled(),
         googleClient: googleClientReady(),
+        todayPage: Boolean(calendarSource() || (env('CLICKUP_TOKEN') && env('CLICKUP_LIST_ID'))),
         dryRun: env('DRY_RUN') === '1',
         today: todayInTimezone(),
       });
@@ -3269,6 +3509,10 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/meeting/upcoming') {
       return sendJson(res, 200, await upcomingMeetings());
+    }
+
+    if (req.method === 'GET' && url.pathname === '/today') {
+      return sendJson(res, 200, await handleToday(url.searchParams.get('date')));
     }
 
     if (req.method === 'POST' && url.pathname === '/capture') {
