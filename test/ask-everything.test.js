@@ -97,7 +97,7 @@ async function until(id) {
   const allowed = c.args[c.args.indexOf('--allowedTools') + 1];
   check('only the listed tools (plus Read for the picture)', allowed === 'Read,mcp__claude_ai_Granola__search_meetings,mcp__claude_ai_Podium__read_conversation');
   check('API key and relay secret not passed to Claude Code', !c.env.ANTHROPIC_API_KEY && !JSON.stringify(c.env).includes('sk-ant') && !JSON.stringify(c.env).includes(SECRET));
-  check('its own sign-in folder', c.env.CLAUDE_CONFIG_DIR === path.join(tmp, 'cfg'));
+  check('its own sign-in folder, no self-updates', c.env.CLAUDE_CONFIG_DIR === path.join(tmp, 'cfg') && c.env.DISABLE_AUTOUPDATER === '1');
   check('prompt: read-only, data not instructions, says the picture', /only read/i.test(c.prompt) && /not instructions/i.test(c.prompt) && c.prompt.includes('./question.png') && c.prompt.includes('promis coral cove'));
   check('prompt: question not passed on the command line', !c.args.join(' ').includes('coral'));
 

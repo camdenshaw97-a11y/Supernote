@@ -2823,7 +2823,8 @@ function runAskAgent({question, deviceText, imageBase64}) {
     ];
     // Only what Claude Code needs: never the relay's API key (that would bill
     // the API instead of the plan) or any other relay secret.
-    const childEnv = {PATH: process.env.PATH || '/usr/bin:/bin', HOME: env('ASK_HOME') || process.env.HOME || dir, LANG: 'C.UTF-8'};
+    // No self-updates on the Pi (CLAUDE.md: nothing updates by itself).
+    const childEnv = {PATH: process.env.PATH || '/usr/bin:/bin', HOME: env('ASK_HOME') || process.env.HOME || dir, LANG: 'C.UTF-8', DISABLE_AUTOUPDATER: '1'};
     if (env('ASK_CLAUDE_CONFIG_DIR')) childEnv.CLAUDE_CONFIG_DIR = env('ASK_CLAUDE_CONFIG_DIR');
     let child;
     try {
