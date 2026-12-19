@@ -66,6 +66,12 @@
  *   Claude task writes each weekday into the briefs list (CLICKUP_BRIEF_LIST_ID)
  *   as a task whose description starts with page=morning and date=YYYY-MM-DD.
  *
+ *   MEETING_END_CLICKUP optional  "1" = Meeting > End files the owner's action
+ *                                items as ClickUp tasks. Off by default since
+ *                                0.11.0: the notes are a source that the daily
+ *                                automations check against everything else, and
+ *                                filing here made duplicates of Granola's tasks.
+ *
  *   SHOW_ALL_EVENTS    optional  set to 1 to list every timed calendar entry.
  *                                By default only entries with another attendee
  *                                or a video-call link are listed (Google route).
@@ -2200,8 +2206,12 @@ async function handleMeetingEnd(body) {
   const tasks = [];
   const skipped = [...read.skipped];
   let dryRun = false;
+  const fileTasks = env('MEETING_END_CLICKUP') === '1';
+  // With filing off, the action items are only typed on the page and kept in
+  // the notes archive, where the morning page and Ask notes read them.
+  const actionItems = fileTasks ? [] : read.myTasks.map(t => ({title: t.title, dueDate: t.dueDate}));
   const openNames = new Map(existing.map(t => [normalizeTaskName(t.name), t]));
-  for (const task of read.myTasks) {
+  for (const task of fileTasks ? read.myTasks : []) {
     // Safety net: never file a task whose name is already in the list word for word.
     const same = openNames.get(normalizeTaskName(task.title));
     if (same) {
@@ -2233,6 +2243,7 @@ async function handleMeetingEnd(body) {
         customer: read.customer,
         summary: read.summary,
         tasks,
+        actionItems,
         skipped: skipped.map(skipLine),
         others: read.others,
         text: read.transcript.join('\n\n'),
@@ -2253,6 +2264,9 @@ async function handleMeetingEnd(body) {
     customer: read.customer,
     summary: read.summary,
     tasks,
+    // Filing off (the default): the owner's action items, not filed anywhere.
+    actionItems,
+    tasksFiled: fileTasks,
     taskErrors: tasks.filter(t => t.error).length,
     // Action items that were not filed: done during the meeting, or already in ClickUp.
     skipped: skipped.map(s => ({

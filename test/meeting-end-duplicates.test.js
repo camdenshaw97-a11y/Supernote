@@ -39,7 +39,11 @@ stub.listen(0, async () => {
   const sp = stub.address().port;
   const relay = spawn(process.execPath, [require('path').join(__dirname, '..', 'server.js')], {env: {...process.env, PORT: '18770', RELAY_SECRET: 's',
     ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: `http://127.0.0.1:${sp}`, CLICKUP_TOKEN: 't', CLICKUP_LIST_ID: 'L1',
-    CLICKUP_API_BASE: `http://127.0.0.1:${sp}`}, stdio: ['ignore', 'inherit', 'inherit']});
+    CLICKUP_API_BASE: `http://127.0.0.1:${sp}`, MEETING_END_CLICKUP: '1'}, stdio: ['ignore', 'inherit', 'inherit']});
+  // Relay 0.11.0 default: filing off, the action items only come back to the tablet.
+  const quiet = spawn(process.execPath, [require('path').join(__dirname, '..', 'server.js')], {env: {...process.env, PORT: '18771', RELAY_SECRET: 's',
+    ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: `http://127.0.0.1:${sp}`, CLICKUP_TOKEN: 't', CLICKUP_LIST_ID: 'L1',
+    CLICKUP_API_BASE: `http://127.0.0.1:${sp}`, MEETING_END_CLICKUP: ''}, stdio: ['ignore', 'inherit', 'inherit']});
   await new Promise(r => setTimeout(r, 800));
   const end = async (id) => (await fetch('http://127.0.0.1:18770/meeting/end', {method: 'POST',
     headers: {'content-type': 'application/json', 'x-relay-secret': 's'},
@@ -75,7 +79,18 @@ stub.listen(0, async () => {
     claudeReply.my_tasks = []; claudeReply.not_filed = [{item: 'x', reason: 'already_in_clickup', existing: 'T99'}];
     r = await end('c');
     assert.strictEqual(r.skipped[0].existing, null);
+    // 4. Filing off (default): nothing created, action items returned, tasksFiled false.
+    created = [];
+    claudeReply.my_tasks = [{title: 'Acme: send the hub link', details: '', due_date: '2026-12-22'}];
+    claudeReply.not_filed = [];
+    r = await (await fetch('http://127.0.0.1:18771/meeting/end', {method: 'POST',
+      headers: {'content-type': 'application/json', 'x-relay-secret': 's'},
+      body: JSON.stringify({requestId: 'd', event: {title: 'Acme call'}, pages: [{page: 0, imageBase64: png}]})})).json();
+    assert.deepStrictEqual(created, []);
+    assert.strictEqual(r.tasksFiled, false);
+    assert.strictEqual(r.tasks.length, 0);
+    assert.deepStrictEqual(r.actionItems, [{title: 'Acme: send the hub link', dueDate: '2026-12-22'}]);
     console.log('ALL PASS');
   } catch (e) { console.error('FAIL', e); process.exitCode = 1; }
-  relay.kill(); stub.close();
+  relay.kill(); quiet.kill(); stub.close();
 });
