@@ -142,7 +142,7 @@ const children = [];
 
   let p = await fresh();
   let r = await req(p, '/health');
-  check('health says the package version 0.10.0', r.json.version === '0.10.0' && require('../package.json').version === '0.10.0');
+  check('health says the package version', r.json.version === require('../package.json').version);
   r = await req(p, '/status');
   check('/status todayPage true', r.json.todayPage === true);
   check('/status still has today (date and timezone)', r.json.today && /^\d{4}-\d{2}-\d{2}$/.test(r.json.today.date) && r.json.today.tz === 'America/Los_Angeles');

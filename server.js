@@ -62,6 +62,10 @@
  *       ASK_CLAUDE_ARGS       extra flags, space separated
  *       ASK_WORK_DIR, ASK_HOME optional
  *
+ *   Morning page (relay 0.11.0): GET /morning returns the page a scheduled
+ *   Claude task writes each weekday into the briefs list (CLICKUP_BRIEF_LIST_ID)
+ *   as a task whose description starts with page=morning and date=YYYY-MM-DD.
+ *
  *   SHOW_ALL_EVENTS    optional  set to 1 to list every timed calendar entry.
  *                                By default only entries with another attendee
  *                                or a video-call link are listed (Google route).
@@ -77,7 +81,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -1216,6 +1220,159 @@ async function handleToday(dateParam) {
     todayCache = new Map([...todayCache].filter(([, v]) => Date.now() - v.at < TODAY_CACHE_MS));
     todayCache.set(isoDay, {at: Date.now(), data});
   }
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Morning page (relay 0.11.0). A scheduled Claude task reads the customer
+// tracker, the calendar, email and ClickUp each weekday morning and writes one
+// task into the briefs list:
+//   page=morning
+//   date=2026-12-21
+//   summary=2 onboardings today. 4 Nuvei apps waiting
+//   [Plan for today]
+//   Answer Kevin's 4 underwriting items before Sofia is out Dec 23
+//   [Onboardings today]
+//   ...
+// Lines in [brackets] start a section; every other line is one point in it.
+// The relay only reads; the plugin draws the page.
+// ---------------------------------------------------------------------------
+
+const MORNING_TIMEOUT_MS = 8000;
+const MORNING_CACHE_MS = 60 * 1000;
+const MORNING_MAX_SECTIONS = 8;
+const MORNING_MAX_POINTS = 10;
+const MORNING_POINT_CHARS = 120;
+const MORNING_TITLE_CHARS = 40;
+const MORNING_SUMMARY_CHARS = 90;
+
+let morningCache = {at: 0, key: '', data: null};
+
+/** Turns one ClickUp task into {date, summary, sections}, or null when it is not a morning page. */
+function parseMorning(task) {
+  const sources = [task.markdown_description, task.text_content, task.description];
+  for (const source of sources) {
+    const text = String(source || '').replace(/\\([_*~`#>\[\]()=+.!-])/g, '$1');
+    if (!text.trim()) {
+      continue;
+    }
+    let isMorning = false;
+    let date = '';
+    let summary = '';
+    const sections = [];
+    for (const rawLine of text.split(/\r?\n/)) {
+      // Bullets, numbering, headings and code marks may be added by the editor; drop them.
+      const line = rawLine
+        .replace(/`/g, '')
+        .replace(/\*\*/g, '')
+        .trim()
+        .replace(/^(?:[-*•>]+|\d+[.)]|#{1,6})\s+/, '')
+        .trim();
+      if (!line || /^[-_*=]{3,}$/.test(line)) {
+        continue;
+      }
+      const key = /^(page|date|summary)\s*[=:]\s*(.+)$/i.exec(line);
+      if (key) {
+        const name = key[1].toLowerCase();
+        const value = key[2].trim();
+        if (name === 'page') {
+          isMorning = value.toLowerCase() === 'morning';
+        } else if (name === 'date') {
+          date = value;
+        } else {
+          summary = cutText(value, MORNING_SUMMARY_CHARS);
+        }
+        continue;
+      }
+      const head = /^\[(.+)\]$/.exec(line);
+      if (head) {
+        if (sections.length < MORNING_MAX_SECTIONS) {
+          sections.push({title: cutText(head[1], MORNING_TITLE_CHARS), points: []});
+        }
+        continue;
+      }
+      const section = sections[sections.length - 1];
+      if (section && section.points.length < MORNING_MAX_POINTS && sections.length <= MORNING_MAX_SECTIONS) {
+        section.points.push(cutText(line, MORNING_POINT_CHARS));
+      }
+    }
+    if (isMorning && isIsoDate(date)) {
+      return {date, summary, sections: sections.filter(x => x.points.length > 0)};
+    }
+  }
+  return null;
+}
+
+/** Every open morning page in the briefs list, newest date first. */
+async function loadMorningPages() {
+  const token = env('CLICKUP_TOKEN');
+  const listId = env('CLICKUP_BRIEF_LIST_ID');
+  if (!token || !listId) {
+    throw Object.assign(new Error('The morning page is not set up on this relay.'), {status: 503});
+  }
+  const base = env('CLICKUP_API_BASE', 'https://api.clickup.com/api/v2');
+  const params = new URLSearchParams({
+    archived: 'false',
+    include_closed: 'false',
+    subtasks: 'false',
+    include_markdown_description: 'true',
+  });
+  const res = await fetchWithTimeout(
+    `${base}/list/${encodeURIComponent(listId)}/task?${params}`,
+    {method: 'GET', headers: {Authorization: token}},
+    MORNING_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    throw Object.assign(new Error("Couldn't reach ClickUp. Try again in a minute."), {status: 502});
+  }
+  const data = await res.json();
+  const pages = [];
+  for (const task of Array.isArray(data.tasks) ? data.tasks : []) {
+    const page = parseMorning(task || {});
+    if (page) {
+      pages.push({...page, updatedMs: Number(task.date_updated) || 0});
+    }
+  }
+  // Newest date first; for two pages on the same day, the one changed last.
+  return pages.sort((a, b) => b.date.localeCompare(a.date) || b.updatedMs - a.updatedMs);
+}
+
+/**
+ * GET /morning[?date=YYYY-MM-DD]: today's page (or that day's). When today's is
+ * not written yet, the newest earlier page comes back with stale: true, so the
+ * tablet can still show something and say how old it is.
+ */
+async function handleMorning(dateParam) {
+  let isoDay = tzParts(currentTime()).isoDay;
+  if (dateParam) {
+    const ms = isIsoDate(dateParam) ? Date.parse(`${dateParam}T00:00:00Z`) : NaN;
+    const real = !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === dateParam;
+    if (!real) {
+      throw Object.assign(new Error('date must be YYYY-MM-DD'), {status: 400});
+    }
+    isoDay = dateParam;
+  }
+  const key = `${env('CLICKUP_BRIEF_LIST_ID')}|${isoDay}`;
+  if (morningCache.key === key && Date.now() - morningCache.at < MORNING_CACHE_MS) {
+    return morningCache.data;
+  }
+  const pages = await loadMorningPages();
+  const exact = pages.find(x => x.date === isoDay);
+  const page = exact || pages.find(x => x.date < isoDay);
+  if (!page) {
+    // 200, not 404: the tablet treats a 404 as an older relay and asks the backup.
+    return {ok: false, notReady: true, error: "This morning's page isn't ready yet. It's written around 7:15 AM on weekdays."};
+  }
+  const noon = new Date(localMidnight(page.date).getTime() + 12 * 3600 * 1000);
+  const data = {
+    ok: true,
+    date: page.date,
+    dateLabel: dayLabel(noon),
+    stale: !exact,
+    summary: page.summary,
+    sections: page.sections,
+  };
+  morningCache = {at: Date.now(), key, data};
   return data;
 }
 
@@ -3502,6 +3659,7 @@ const server = http.createServer(async (req, res) => {
         notesConnector: mcpEnabled(),
         googleClient: googleClientReady(),
         todayPage: Boolean(calendarSource() || (env('CLICKUP_TOKEN') && env('CLICKUP_LIST_ID'))),
+        morningPage: Boolean(env('CLICKUP_TOKEN') && env('CLICKUP_BRIEF_LIST_ID')),
         dryRun: env('DRY_RUN') === '1',
         today: todayInTimezone(),
       });
@@ -3513,6 +3671,10 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/today') {
       return sendJson(res, 200, await handleToday(url.searchParams.get('date')));
+    }
+
+    if (req.method === 'GET' && url.pathname === '/morning') {
+      return sendJson(res, 200, await handleMorning(url.searchParams.get('date')));
     }
 
     if (req.method === 'POST' && url.pathname === '/capture') {
