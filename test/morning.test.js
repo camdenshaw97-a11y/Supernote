@@ -11,7 +11,7 @@ const SECRET = 'relay-secret-test';
 // Mon Dec 21 2026, 7:30 AM in Los Angeles.
 const NOW = '2026-12-21T15:30:00.000Z';
 
-const state = {fail: false, tasks: [], calls: []};
+const state = {fail: false, tasks: [], calls: [], board: null, boardFail: false, boardKeys: []};
 
 const page = (date, body, extra = {}) => ({
   id: `m-${date}-${Math.random()}`,
@@ -42,6 +42,12 @@ const stub = http.createServer((req, res) => {
     res.writeHead(code, {'content-type': 'application/json'});
     res.end(JSON.stringify(o));
   };
+  if (url.pathname === '/board/api/v1/morning') {
+    state.boardKeys.push(req.headers['x-tracker-key']);
+    if (req.headers['x-tracker-key'] !== 'board-key') return json(401, {error: 'key'});
+    if (state.boardFail) return json(500, {error: 'down'});
+    return json(200, state.board || {generated_at: NOW, camden_todos: [], customers: []});
+  }
   if (url.pathname === '/cu/list/BRIEFS/task') {
     state.calls.push({method: req.method, closed: url.searchParams.get('include_closed'), md: url.searchParams.get('include_markdown_description'), auth: req.headers.authorization});
     if (state.fail) return json(500, {err: 'down'});
@@ -107,7 +113,7 @@ const check = (name, ok, detail) => {
 
   let p = await fresh();
   let r = await req(p, '/health');
-  check('health 0.11.0, matches package.json', r.json.version === '0.11.0' && require('../package.json').version === '0.11.0', r.json);
+  check('health version matches package.json', r.json.version === require('../package.json').version, r.json);
   r = await req(p, '/status');
   check('/status morningPage true', r.json.morningPage === true, r.json);
   check('wrong secret 401', (await req(p, '/morning', 'nope')).status === 401);
@@ -167,6 +173,50 @@ const check = (name, ok, detail) => {
   r = await req(p, '/morning');
   check('ClickUp down: 502 with a plain message', r.status === 502 && /Couldn't reach ClickUp/.test(r.json.error), r);
   state.fail = false;
+
+  // Board items (relay 0.12.0): their own section before the waiting-on-others part.
+  state.tasks = [page('2026-12-21', [
+    '- page=`morning`', '- date=`2026-12-21`', '- summary=s',
+    '- [Plan for today]', '- Approve the welcome email for Reef Pools',
+    '- [To-dos due]', '- Call Shell Bay (today)',
+    '- [Nuvei: waiting on us]', '- Coral Cove: statements',
+  ].join('\n'))];
+  const boardEnv = {TRACKER_URL: `http://127.0.0.1:${STUB}/board/`, TRACKER_KEY: 'board-key'};
+  state.board = {generated_at: NOW, customers: [{company: 'Reef Pools'}], camden_todos: [
+    'Approve the welcome email for Reef Pools',
+    'Paste the onboarding form link for Kelp Co',
+    '  Paste   the onboarding form link for Kelp Co ',
+    ...Array.from({length: 14}, (_, i) => `Board item ${i + 1}`),
+  ]};
+  p = await fresh(boardEnv);
+  r = await req(p, '/morning');
+  const titles = r.json.sections.map(x => x.title);
+  check('board section after the items on Camden, before Nuvei', JSON.stringify(titles) === JSON.stringify(['Plan for today', 'To-dos due', 'On you (board)', 'Nuvei: waiting on us']), titles);
+  const boardPoints = (r.json.sections.find(x => x.title === 'On you (board)') || {points: []}).points;
+  check('board: item already on the page and repeats skipped', boardPoints[0] === 'Paste the onboarding form link for Kelp Co' && !boardPoints.some(x => /welcome email/.test(x)) && boardPoints.filter(x => /Kelp/.test(x)).length === 1, boardPoints);
+  check('board: at most 12 points, the rest counted', boardPoints.length === 12 && boardPoints[11] === '+4 more on the board', boardPoints);
+  check('board: key sent', state.boardKeys[state.boardKeys.length - 1] === 'board-key');
+  check('board: state ok', r.json.board === 'ok', r.json.board);
+
+  state.board = {camden_todos: ['Only board item']};
+  state.tasks = [page('2026-12-21', '- page=`morning`\n- date=`2026-12-21`\n- [Plan for today]\n- One')];
+  p = await fresh(boardEnv);
+  r = await req(p, '/morning');
+  check('board: no waiting-on-others section, goes last', JSON.stringify(r.json.sections.map(x => x.title)) === JSON.stringify(['Plan for today', 'On you (board)']), r.json.sections);
+
+  state.boardFail = true;
+  p = await fresh(boardEnv);
+  r = await req(p, '/morning');
+  check('board down: page still served, no board section', r.json.ok && r.json.board === 'unreachable' && !r.json.sections.some(x => x.title === 'On you (board)'), r.json);
+  state.boardFail = false;
+
+  p = await fresh({TRACKER_URL: `http://127.0.0.1:${STUB}/board`, TRACKER_KEY: 'wrong'});
+  r = await req(p, '/morning');
+  check('board wrong key: page still served', r.json.ok && r.json.board === 'unreachable', r.json);
+
+  p = await fresh();
+  r = await req(p, '/morning');
+  check('board not set up (Render): off', r.json.ok && r.json.board === 'off' && r.json.sections.length === 1, r.json);
 
   // Not set up.
   p = await fresh({CLICKUP_BRIEF_LIST_ID: ''});

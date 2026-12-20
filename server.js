@@ -66,6 +66,10 @@
  *   Claude task writes each weekday into the briefs list (CLICKUP_BRIEF_LIST_ID)
  *   as a task whose description starts with page=morning and date=YYYY-MM-DD.
  *
+ *   With TRACKER_URL (e.g. http://127.0.0.1:8800) and TRACKER_KEY (the board's
+ *   x-tracker-key) set, the page also gets an "On you (board)" section from the
+ *   onboarding board's /api/v1/morning camden_todos (Pi only; relay 0.12.0).
+ *
  *   MEETING_END_CLICKUP optional  "1" = Meeting > End files the owner's action
  *                                items as ClickUp tasks. Off by default since
  *                                0.11.0: the notes are a source that the daily
@@ -87,7 +91,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -1246,8 +1250,13 @@ async function handleToday(dateParam) {
 
 const MORNING_TIMEOUT_MS = 8000;
 const MORNING_CACHE_MS = 60 * 1000;
-const MORNING_MAX_SECTIONS = 8;
-const MORNING_MAX_POINTS = 10;
+const MORNING_MAX_SECTIONS = 14;
+const MORNING_MAX_POINTS = 12;
+// Items on Camden from the onboarding board (Pi only): one section, added by the relay.
+const BOARD_TIMEOUT_MS = 3000;
+const BOARD_SECTION = 'On you (board)';
+// The board's section goes in front of the first of these (the waiting-on-others part).
+const BOARD_BEFORE = /^(billing|nuvei|texting|other)/i;
 const MORNING_POINT_CHARS = 120;
 const MORNING_TITLE_CHARS = 40;
 const MORNING_SUMMARY_CHARS = 90;
@@ -1378,8 +1387,82 @@ async function handleMorning(dateParam) {
     summary: page.summary,
     sections: page.sections,
   };
+  const board = await loadBoardTodos();
+  data.board = board.state;
+  if (board.items.length > 0) {
+    addBoardSection(data.sections, board.items);
+  }
   morningCache = {at: Date.now(), key, data};
   return data;
+}
+
+/**
+ * Camden's open items from the onboarding board on this Pi (emails to approve,
+ * Nuvei items on him, next steps on him, links to paste). Off unless TRACKER_URL
+ * and TRACKER_KEY are set; never fails the page.
+ */
+async function loadBoardTodos() {
+  const base = env('TRACKER_URL');
+  const key = env('TRACKER_KEY');
+  if (!base || !key) {
+    return {state: 'off', items: []};
+  }
+  try {
+    const res = await fetchWithTimeout(
+      `${base.replace(/\/+$/, '')}/api/v1/morning`,
+      {method: 'GET', headers: {'x-tracker-key': key}},
+      BOARD_TIMEOUT_MS,
+    );
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const body = await res.json();
+    const items = (Array.isArray(body && body.camden_todos) ? body.camden_todos : [])
+      .map(x => String(x == null ? '' : x).replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    return {state: 'ok', items};
+  } catch (e) {
+    console.error('Board items for the morning page:', e.message);
+    return {state: 'unreachable', items: []};
+  }
+}
+
+/** Puts the board's items in their own section, skipping ones the page already says. */
+function addBoardSection(sections, items) {
+  const norm = text => String(text).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const seen = new Set();
+  for (const section of sections) {
+    for (const point of section.points) {
+      seen.add(norm(point));
+    }
+  }
+  const points = [];
+  let more = 0;
+  for (const item of items) {
+    const n = norm(item);
+    if (!n || seen.has(n)) {
+      continue;
+    }
+    seen.add(n);
+    if (points.length < MORNING_MAX_POINTS - 1) {
+      points.push(cutText(item, MORNING_POINT_CHARS));
+    } else {
+      more += 1;
+    }
+  }
+  if (more > 0) {
+    points.push(`+${more} more on the board`);
+  }
+  if (points.length === 0) {
+    return;
+  }
+  const section = {title: BOARD_SECTION, points};
+  const at = sections.findIndex(x => BOARD_BEFORE.test(x.title));
+  if (at < 0) {
+    sections.push(section);
+  } else {
+    sections.splice(at, 0, section);
+  }
 }
 
 /** Step 1 of connecting Google Calendar: send the browser to Google. */
