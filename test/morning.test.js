@@ -204,6 +204,15 @@ const check = (name, ok, detail) => {
   r = await req(p, '/morning');
   check('board: no waiting-on-others section, goes last', JSON.stringify(r.json.sections.map(x => x.title)) === JSON.stringify(['Plan for today', 'On you (board)']), r.json.sections);
 
+  // The page itself can turn the board list off (the short page counts that work in one line).
+  const callsBefore = state.boardKeys.length;
+  state.tasks = [page('2026-12-21', '- page=`morning`\n- date=`2026-12-21`\n- summary=Short day\n- board=`off`\n- [Must do today]\n- One\n- [Everything else]\n- On the board: 3 waiting on customers')];
+  p = await fresh(boardEnv);
+  r = await req(p, '/morning');
+  check('board=off on the page: no board section, board not asked', r.json.ok && r.json.board === 'off' && state.boardKeys.length === callsBefore && JSON.stringify(r.json.sections.map(x => x.title)) === JSON.stringify(['Must do today', 'Everything else']), r.json);
+  check('board=off line is not shown as a point or the summary', r.json.summary === 'Short day' && !JSON.stringify(r.json.sections).includes('board='), r.json);
+  state.tasks = [page('2026-12-21', '- page=`morning`\n- date=`2026-12-21`\n- [Plan for today]\n- One')];
+
   state.boardFail = true;
   p = await fresh(boardEnv);
   r = await req(p, '/morning');

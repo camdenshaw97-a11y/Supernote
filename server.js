@@ -91,7 +91,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.12.0';
+const VERSION = '0.12.1';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -1274,6 +1274,7 @@ function parseMorning(task) {
     let isMorning = false;
     let date = '';
     let summary = '';
+    let boardOff = false;
     const sections = [];
     for (const rawLine of text.split(/\r?\n/)) {
       // Bullets, numbering, headings and code marks may be added by the editor; drop them.
@@ -1286,7 +1287,7 @@ function parseMorning(task) {
       if (!line || /^[-_*=]{3,}$/.test(line)) {
         continue;
       }
-      const key = /^(page|date|summary)\s*[=:]\s*(.+)$/i.exec(line);
+      const key = /^(page|date|summary|board)\s*[=:]\s*(.+)$/i.exec(line);
       if (key) {
         const name = key[1].toLowerCase();
         const value = key[2].trim();
@@ -1294,6 +1295,8 @@ function parseMorning(task) {
           isMorning = value.toLowerCase() === 'morning';
         } else if (name === 'date') {
           date = value;
+        } else if (name === 'board') {
+          boardOff = /^(off|no|false|0)$/i.test(value);
         } else {
           summary = cutText(value, MORNING_SUMMARY_CHARS);
         }
@@ -1312,7 +1315,7 @@ function parseMorning(task) {
       }
     }
     if (isMorning && isIsoDate(date)) {
-      return {date, summary, sections: sections.filter(x => x.points.length > 0)};
+      return {date, summary, boardOff, sections: sections.filter(x => x.points.length > 0)};
     }
   }
   return null;
@@ -1387,7 +1390,8 @@ async function handleMorning(dateParam) {
     summary: page.summary,
     sections: page.sections,
   };
-  const board = await loadBoardTodos();
+  // The page can turn the board list off (board=off): it then counts that work itself.
+  const board = page.boardOff ? {state: 'off', items: []} : await loadBoardTodos();
   data.board = board.state;
   if (board.items.length > 0) {
     addBoardSection(data.sections, board.items);
