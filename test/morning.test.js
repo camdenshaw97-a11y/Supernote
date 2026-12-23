@@ -11,7 +11,7 @@ const SECRET = 'relay-secret-test';
 // Mon Dec 21 2026, 7:30 AM in Los Angeles.
 const NOW = '2026-12-21T15:30:00.000Z';
 
-const state = {fail: false, tasks: [], calls: [], board: null, boardFail: false, boardKeys: []};
+const state = {fail: false, tasks: [], calls: [], board: null, boardFail: false, boardKeys: [], loose: null};
 
 const page = (date, body, extra = {}) => ({
   id: `m-${date}-${Math.random()}`,
@@ -47,6 +47,11 @@ const stub = http.createServer((req, res) => {
     if (req.headers['x-tracker-key'] !== 'board-key') return json(401, {error: 'key'});
     if (state.boardFail) return json(500, {error: 'down'});
     return json(200, state.board || {generated_at: NOW, camden_todos: [], customers: []});
+  }
+  if (url.pathname === '/board/api/v1/loose-ends') {
+    if (req.headers['x-tracker-key'] !== 'board-key') return json(401, {error: 'key'});
+    if (state.boardFail) return json(500, {error: 'down'});
+    return json(200, state.loose || {day: '2026-12-21', daily: [], weekly: []});
   }
   if (url.pathname === '/cu/list/BRIEFS/task') {
     state.calls.push({method: req.method, closed: url.searchParams.get('include_closed'), md: url.searchParams.get('include_markdown_description'), auth: req.headers.authorization});
@@ -226,6 +231,37 @@ const check = (name, ok, detail) => {
   p = await fresh();
   r = await req(p, '/morning');
   check('board not set up (Render): off', r.json.ok && r.json.board === 'off' && r.json.sections.length === 1, r.json);
+
+  // Loose ends pages (relay 0.13.0).
+  const sec = (title, points) => ({title, points});
+  state.loose = {day: '2026-12-21', pages: {
+    evening: {title: 'Loose ends', summary: '2 slipped · 1 waiting on your reply', clear: false, sections: [
+      sec('Slipped (past due)', ['Send the W-9 (Ana)', 'Renew domain']), sec('Waiting on your reply', ['Jake (WhatsApp, 1h)']), sec('Empty', []),
+      sec('Also', ['25 on you on the board · 3 new today'])]},
+    weekly: {title: 'Weekly review', summary: 'Nothing went quiet this week.', clear: true, sections: []},
+  }};
+  p = await fresh(boardEnv);
+  r = await req(p, '/evening');
+  check('/evening: morning shape, title, date label', r.status === 200 && r.json.ok && r.json.page === 'evening' && r.json.title === 'Loose ends' && r.json.dateLabel === 'Mon, Dec 21' && r.json.stale === false, r.json);
+  check('/evening: sections in board order, empty dropped', JSON.stringify(r.json.sections.map(x => x.title)) === JSON.stringify(['Slipped (past due)', 'Waiting on your reply', 'Also']), r.json.sections);
+  check('/evening: summary', r.json.summary === '2 slipped · 1 waiting on your reply', r.json.summary);
+  r = await req(p, '/weekly');
+  check('/weekly: all clear page', r.json.ok && r.json.clear === true && r.json.sections.length === 0 && r.json.title === 'Weekly review', r.json);
+  check('/status loosePages true on the Pi', (await req(p, '/status')).json.loosePages === true);
+  check('/evening needs the secret', (await req(p, '/evening', 'nope')).status === 401);
+  state.loose = {day: '2026-12-21', daily: []};
+  p = await fresh(boardEnv);
+  r = await req(p, '/evening');
+  check('/evening: old board says so', r.json.ok === false && r.json.notReady && /0\.8\.2/.test(r.json.error), r.json);
+  state.boardFail = true;
+  p = await fresh(boardEnv);
+  r = await req(p, '/weekly');
+  check('/weekly: board down, 200 notReady', r.status === 200 && r.json.ok === false && r.json.notReady === true, r);
+  state.boardFail = false;
+  p = await fresh();
+  r = await req(p, '/evening');
+  check('/evening on Render: notReady, Pi only', r.json.ok === false && /only works on the Pi/.test(r.json.error), r.json);
+  check('/status loosePages false on Render', (await req(p, '/status')).json.loosePages === false);
 
   // Not set up.
   p = await fresh({CLICKUP_BRIEF_LIST_ID: ''});

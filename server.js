@@ -70,6 +70,11 @@
  *   x-tracker-key) set, the page also gets an "On you (board)" section from the
  *   onboarding board's /api/v1/morning camden_todos (Pi only; relay 0.12.0).
  *
+ *   Loose ends pages (relay 0.13.0): GET /evening (5 PM) and GET /weekly (Friday)
+ *   return a short page in the same shape as /morning, built by the board's
+ *   /api/v1/loose-ends (pages.evening / pages.weekly). Same TRACKER_URL and
+ *   TRACKER_KEY, so Pi only; elsewhere they answer notReady.
+ *
  *   MEETING_END_CLICKUP optional  "1" = Meeting > End files the owner's action
  *                                items as ClickUp tasks. Off by default since
  *                                0.11.0: the notes are a source that the daily
@@ -91,7 +96,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.12.1';
+const VERSION = '0.13.0';
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Meeting pages arrive as pictures, several at a time.
@@ -1429,6 +1434,59 @@ async function loadBoardTodos() {
     console.error('Board items for the morning page:', e.message);
     return {state: 'unreachable', items: []};
   }
+}
+
+const LOOSE_PAGES = {evening: 'Loose ends', weekly: 'Weekly review'};
+const LOOSE_MAX_SECTIONS = 6;
+const LOOSE_MAX_POINTS = 5;
+
+/**
+ * GET /evening and GET /weekly (relay 0.13.0): the board's short loose-ends
+ * page, in the /morning shape so the tablet draws it the same way. Kept short
+ * on purpose: Camden found the long morning page hid what mattered.
+ */
+async function handleLoosePage(which) {
+  const base = env('TRACKER_URL');
+  const key = env('TRACKER_KEY');
+  if (!base || !key) {
+    return {ok: false, notReady: true, error: "The board isn't connected to this relay, so this page only works on the Pi."};
+  }
+  let body;
+  try {
+    const res = await fetchWithTimeout(
+      `${base.replace(/\/+$/, '')}/api/v1/loose-ends`,
+      {method: 'GET', headers: {'x-tracker-key': key}},
+      MORNING_TIMEOUT_MS,
+    );
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    body = await res.json();
+  } catch (e) {
+    console.error(`Board loose ends for the ${which} page:`, e.message);
+    return {ok: false, notReady: true, error: "Couldn't reach the board for this page. Try again in a minute."};
+  }
+  const pg = body && body.pages && body.pages[which];
+  if (!pg) {
+    return {ok: false, notReady: true, error: 'The board is too old for this page (needs 0.8.2 or later).'};
+  }
+  const date = isIsoDate(body.day) ? body.day : tzParts(currentTime()).isoDay;
+  const noon = new Date(localMidnight(date).getTime() + 12 * 3600 * 1000);
+  const sections = (Array.isArray(pg.sections) ? pg.sections : []).slice(0, LOOSE_MAX_SECTIONS).map(x => ({
+    title: cutText(String(x.title || ''), MORNING_TITLE_CHARS),
+    points: (Array.isArray(x.points) ? x.points : []).slice(0, LOOSE_MAX_POINTS).map(t => cutText(String(t), MORNING_POINT_CHARS)),
+  })).filter(x => x.title && x.points.length > 0);
+  return {
+    ok: true,
+    page: which,
+    title: LOOSE_PAGES[which],
+    date,
+    dateLabel: dayLabel(noon),
+    stale: false,
+    summary: cutText(String(pg.summary || ''), MORNING_SUMMARY_CHARS),
+    clear: Boolean(pg.clear),
+    sections,
+  };
 }
 
 /** Puts the board's items in their own section, skipping ones the page already says. */
@@ -3761,6 +3819,7 @@ const server = http.createServer(async (req, res) => {
         googleClient: googleClientReady(),
         todayPage: Boolean(calendarSource() || (env('CLICKUP_TOKEN') && env('CLICKUP_LIST_ID'))),
         morningPage: Boolean(env('CLICKUP_TOKEN') && env('CLICKUP_BRIEF_LIST_ID')),
+        loosePages: Boolean(env('TRACKER_URL') && env('TRACKER_KEY')),
         dryRun: env('DRY_RUN') === '1',
         today: todayInTimezone(),
       });
@@ -3776,6 +3835,10 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && url.pathname === '/morning') {
       return sendJson(res, 200, await handleMorning(url.searchParams.get('date')));
+    }
+
+    if (req.method === 'GET' && (url.pathname === '/evening' || url.pathname === '/weekly')) {
+      return sendJson(res, 200, await handleLoosePage(url.pathname.slice(1)));
     }
 
     if (req.method === 'POST' && url.pathname === '/capture') {
